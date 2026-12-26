@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+from typing import Any
+
+from . import store
+from .agent import SOURCE_PLAN
+from .notify import notify_hotspots
+from .tools import analyze_hotspots, expand_query, generate_report, search_source
+
+DEFAULT_KEYWORDS = ["AI", "大模型", "DeepSeek", "Claude", "智能体"]
+
+
+def parse_keywords(raw: str | None) -> list[str]:
+    items = []
+    for part in (raw or "").replace("，", ",").split(","):
+        keyword = part.strip()
+        if keyword and keyword not in items:
+            items.append(keyword)
+    return items or list(DEFAULT_KEYWORDS)
+
+
+def _merge_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    uniq: dict[str, dict[str, Any]] = {}
+    for item in items:
+        key = item.get("url") or item.get("title") or ""
+        if key:
+            uniq[key] = item
+    return list(uniq.values())
+
+
+async def crawl_keyword(keyword: str) -> dict[str, Any]:
+    queries = expand_query(keyword)["queries"]
+    collected: list[dict[str, Any]] = []
+    used_sources: list[str] = []
+    for source in SOURCE_PLAN:
+        result = await search_source(source, queries, fail=False)
+        if result.get("ok"):
+            used_sources.append(source)
+            collected.extend(result.get("items") or [])
+    analysis = analyze_hotspots(keyword, _merge_items(collected))
+    return {
+        "keyword": keyword,
+        "used_sources": used_sources,
+        "items": analysis["items"],
+    }
+
+
+async def run_user_crawl(user: dict[str, Any], trigger_type: str = "schedule") -> dict[str, Any]:
+    user_id = user["id"]
+    settings = store.get_user_settings(user_id)
+    keywords = parse_keywords(settings.get("schedule_keywords"))
+    job = store.create_crawl_job(trigger_type, ",".join(keywords), user_id)
+    session_ids: list[int] = []
+
+    try:
+        seen_urls = store.recent_hotspot_urls(24, user_id)
+        all_items: list[dict[str, Any]] = []
+        notifications: list[dict[str, Any]] = []
+        for keyword in keywords:
+            session_id = store.create_session(f"定时抓取 {keyword}", user_id)
+            session_ids.append(session_id)
+            store.update_session(session_id, intent="schedule", keyword=keyword)
+            result = await crawl_keyword(keyword)
+            items = result["items"]
+            fresh_items = [
+                item
+                for item in items
+                if not item.get("url") or item.get("url") not in seen_urls
+            ]
+            report_items = fresh_items or items
+            report = generate_report(keyword, report_items, result["used_sources"], retried=False)
+            store.save_report(
+                session_id,
+                "定时抓取 · " + report["title"],
+                report["content"],
+                topic=keyword,
+                summary=report["summary"],
+                suggestion=report["suggestion"],
+                user_id=user_id,
+            )
+            store.save_hotspots(session_id, report_items, topic=keyword, user_id=user_id)
+            notification = notify_hotspots(
+                keyword,
+                report_items,
+                session_id,
+                summary=report["summary"],
+                suggestion=report["suggestion"],
+                user_id=user_id,
+            )
+            store.update_session(session_id, status="done")
+            all_items.extend(report_items)
+            if notification:
+                notifications.append(notification)
+            for item in report_items:
+                if item.get("url"):
+                    seen_urls.add(item["url"])
+
+        display_name = user.get("display_name") or user.get("username") or str(user_id)
+        message = f"{display_name}：完成 {len(keywords)} 个主题抓取，保留 {len(all_items)} 条热点"
+        if notifications:
+            message += f"，生成 {len(notifications)} 条主题通知"
+        finished = store.finish_crawl_job(job["id"], "done", len(all_items), message)
+        return {
+            "ok": True,
+            "job": finished,
+            "user_id": user_id,
+            "session_id": session_ids[-1] if session_ids else None,
+            "keywords": keywords,
+            "hotspots": all_items,
+            "notification": notifications[0] if notifications else None,
+            "message": message,
+        }
+    except Exception as exc:  # noqa: BLE001
+        for session_id in session_ids:
+            store.update_session(session_id, status="failed")
+        finished = store.finish_crawl_job(job["id"], "failed", 0, str(exc))
+        return {"ok": False, "job": finished, "user_id": user_id, "message": str(exc)}
+
+
+async def run_scheduled_crawl(trigger_type: str = "schedule") -> dict[str, Any]:
+    users = store.list_active_users()
+    if not users:
+        return {"ok": False, "message": "没有可抓取的启用用户"}
+
+    results = []
+    all_items: list[dict[str, Any]] = []
+    failed = 0
+    for user in users:
+        result = await run_user_crawl(user, trigger_type)
+        results.append(result)
+        all_items.extend(result.get("hotspots") or [])
+        if not result.get("ok"):
+            failed += 1
+
+    now = store.now_text()
+    store.update_settings({"schedule_last_run": now})
+    ok_count = len(users) - failed
+    message = f"已为 {ok_count} 个用户完成抓取，共保留 {len(all_items)} 条热点"
+    if failed:
+        message += f"，{failed} 个用户失败"
+    last_ok = next((item for item in reversed(results) if item.get("ok")), results[-1])
+    return {
+        "ok": failed == 0,
+        "job": last_ok.get("job"),
+        "session_id": last_ok.get("session_id"),
+        "keywords": last_ok.get("keywords") or [],
+        "hotspots": all_items,
+        "notification": last_ok.get("notification"),
+        "results": results,
+        "message": message,
+    }

@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta
+
+from . import store
+from .crawl import run_scheduled_crawl
+
+_task: asyncio.Task | None = None
+_lock = asyncio.Lock()
+_running = False
+
+
+def _parse_time(value: str) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def compute_next_run(interval_minutes: int, from_time: datetime | None = None) -> str:
+    base = from_time or datetime.now()
+    minutes = max(5, int(interval_minutes or 30))
+    return (base + timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def refresh_next_run(settings: dict | None = None) -> str:
+    current = settings or store.get_settings()
+    enabled = str(current.get("schedule_enabled", "false")).lower() == "true"
+    if not enabled:
+        store.update_settings({"schedule_next_run": ""})
+        return ""
+    interval = int(current.get("schedule_interval_minutes") or 30)
+    next_run = compute_next_run(interval)
+    store.update_settings({"schedule_next_run": next_run})
+    return next_run
+
+
+async def run_once(trigger_type: str = "manual") -> dict:
+    global _running
+    async with _lock:
+        if _running:
+            return {"ok": False, "message": "已有抓取任务正在执行"}
+        _running = True
+    try:
+        result = await run_scheduled_crawl(trigger_type)
+        settings = store.get_settings()
+        if str(settings.get("schedule_enabled", "false")).lower() == "true":
+            refresh_next_run(settings)
+        return result
+    finally:
+        _running = False
+
+
+async def _loop() -> None:
+    while True:
+        try:
+            settings = store.get_settings()
+            enabled = str(settings.get("schedule_enabled", "false")).lower() == "true"
+            if enabled:
+                next_run = _parse_time(settings.get("schedule_next_run") or "")
+                if next_run is None:
+                    refresh_next_run(settings)
+                elif datetime.now() >= next_run and not _running:
+                    await run_once("schedule")
+        except Exception:  # noqa: BLE001
+            pass
+        await asyncio.sleep(15)
+
+
+def start() -> None:
+    global _task
+    settings = store.get_settings()
+    if str(settings.get("schedule_enabled", "false")).lower() == "true" and not settings.get("schedule_next_run"):
+        refresh_next_run(settings)
+    if _task is None or _task.done():
+        _task = asyncio.create_task(_loop())
+
+
+def stop() -> None:
+    global _task
+    if _task and not _task.done():
+        _task.cancel()
+    _task = None
+
+
+def status() -> dict:
+    settings = store.public_settings()
+    return {
+        "enabled": settings.get("schedule_enabled"),
+        "interval_minutes": settings.get("schedule_interval_minutes"),
+        "keywords": settings.get("schedule_keywords"),
+        "last_run": settings.get("schedule_last_run"),
+        "next_run": settings.get("schedule_next_run"),
+        "running": _running,
+        "jobs": store.list_crawl_jobs(40),
+        "user_count": len(store.list_active_users()),
+    }

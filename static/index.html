@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>热点监测系统</title>
+    <link rel="stylesheet" href="/assets/styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark">智</div>
+          <div>
+            <h1>热点监测系统</h1>
+            <p>智能监测 · 简报 · 通知</p>
+          </div>
+        </div>
+        <nav>
+          <button class="nav-btn active" data-view="workbench">智能体</button>
+          <button class="nav-btn" data-view="tasks">监测任务</button>
+          <button class="nav-btn" data-view="reports">简报中心</button>
+          <button class="nav-btn" data-view="notifications">热点通知</button>
+        </nav>
+        <div class="side-block">
+          <h2>最近会话</h2>
+          <div id="sessionList" class="session-list"></div>
+        </div>
+        <div class="sidebar-bottom">
+          <a class="admin-entry hidden" id="adminEntry" href="/admin">后台管理</a>
+          <div class="user-footer">
+            <div id="userMenu" class="user-menu hidden">
+              <button type="button" class="user-menu-item" data-view="profile">个人信息</button>
+              <button type="button" class="user-menu-item" id="logoutBtn">退出登录</button>
+            </div>
+            <button type="button" class="user-chip" id="userMenuBtn">
+              <span class="user-avatar" id="currentUserAvatar">用</span>
+              <span class="user-meta">
+                <strong id="currentUserName">未登录</strong>
+                <span id="currentUserMeta" class="meta"></span>
+              </span>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <main>
+        <section id="view-workbench" class="view active">
+          <header class="page-head">
+            <div>
+              <h2>智能体</h2>
+              <p>可以正常对话，也可以让我检索热点。检索过程会流式回复，主题简报由定时抓取生成。</p>
+            </div>
+            <div class="hint-row">
+              <button class="chip" data-prompt="你好">打个招呼</button>
+              <button class="chip" data-prompt="帮我看看最近 DeepSeek 有没有重要动态">DeepSeek 热点</button>
+              <button class="chip" data-prompt="帮我持续关注 Claude 的最新进展">追踪 Claude</button>
+              <button class="chip" data-prompt="最近 AI 有什么热点">宽泛发现</button>
+              <button type="button" class="ghost" id="newChatBtn">新对话</button>
+            </div>
+          </header>
+
+          <div class="chat-panel">
+            <div id="chatLog" class="chat-log">
+              <div class="bubble agent">
+                你好。我是热点监测智能体。你可以先和我聊聊，也可以直接说“帮我看看最近 DeepSeek 有没有重要动态”。
+              </div>
+            </div>
+            <form id="chatForm" class="composer">
+              <input id="chatInput" maxlength="200" placeholder="可以闲聊，也可以问某个主题的最新动态" />
+              <button type="submit" id="sendBtn">发送</button>
+            </form>
+          </div>
+
+          <div id="resultPanel" class="result-panel hidden">
+            <div class="panel-title">
+              <h3>本轮结果</h3>
+              <button id="saveTaskBtn" class="ghost hidden">沉淀为监测任务</button>
+            </div>
+            <div id="hotspotCards" class="cards"></div>
+            <div id="reportBox" class="dash-card"></div>
+          </div>
+        </section>
+
+        <section id="view-tasks" class="view">
+          <header class="page-head">
+            <div>
+              <h2>监测任务</h2>
+              <p>智能体确认需要长期跟踪的主题后，会沉淀到这里。</p>
+            </div>
+          </header>
+          <div id="taskTable" class="table"></div>
+        </section>
+
+        <section id="view-reports" class="view">
+          <header class="page-head">
+            <div>
+              <h2>简报中心</h2>
+              <p>按监测主题分类。默认展示最近 7 天热点，开头是 Agent 总述，结尾是简短建议。</p>
+            </div>
+          </header>
+          <div class="briefing-layout">
+            <div id="reportCatalog" class="catalog"></div>
+            <div id="reportReader" class="reader"></div>
+          </div>
+        </section>
+
+        <section id="view-notifications" class="view">
+          <header class="page-head">
+            <div>
+              <h2>热点通知</h2>
+              <p>只保留达到提醒门槛的内容，并附上总述、建议和原文跳转。</p>
+            </div>
+          </header>
+          <div id="inboxToolbar" class="inbox-toolbar"></div>
+          <div id="notificationList" class="inbox-list"></div>
+        </section>
+
+        <section id="view-profile" class="view">
+          <header class="page-head">
+            <div>
+              <h2>个人信息</h2>
+              <p>查看当前账号信息，并维护自己的监测主题和通知设置。</p>
+            </div>
+          </header>
+          <div class="profile-home">
+            <article class="profile-hero">
+              <label class="avatar-upload">
+                <div class="profile-avatar" id="profileAvatar">用</div>
+                <input id="profileAvatarInput" type="file" accept="image/png,image/jpeg,image/webp" />
+                <span>点击更换头像</span>
+              </label>
+              <div>
+                <h3 id="profileDisplayName">未登录</h3>
+                <p class="meta" id="profileAccountMeta"></p>
+              </div>
+            </article>
+            <div id="profileStats" class="stats"></div>
+            <form id="profileForm" class="settings-form">
+              <label>
+                显示名称
+                <input id="profileDisplayNameInput" maxlength="40" placeholder="例如 演示用户" />
+              </label>
+              <div class="tag-field">
+                <span>监测主题</span>
+                <div id="profileTopicTags" class="tag-list"></div>
+                <div class="topic-add">
+                  <input id="profileTopicInput" maxlength="20" placeholder="输入主题后添加，例如 开源模型" />
+                  <button type="button" id="addProfileTopicBtn" class="ghost">添加</button>
+                </div>
+              </div>
+              <label class="check-row">
+                <input id="profileNotifyEnabled" type="checkbox" />
+                启用热点通知
+              </label>
+              <div class="tag-field">
+                <span>接收邮箱</span>
+                <div id="profileEmailTags" class="tag-list"></div>
+                <div class="topic-add">
+                  <input id="profileEmailInput" type="email" placeholder="输入邮箱后添加，可添加多个" />
+                  <button type="button" id="addProfileEmailBtn" class="ghost">添加</button>
+                </div>
+              </div>
+              <label>
+                通知门槛
+                <select id="profileNotifyMinImportance">
+                  <option value="urgent">仅紧急</option>
+                  <option value="high">紧急 + 重要</option>
+                  <option value="medium">紧急 + 重要 + 一般</option>
+                </select>
+              </label>
+              <div class="form-actions">
+                <button type="submit">保存个人信息</button>
+              </div>
+              <p id="profileHint" class="meta"></p>
+            </form>
+          </div>
+        </section>
+      </main>
+    </div>
+    <script src="/assets/app.js"></script>
+  </body>
+</html>

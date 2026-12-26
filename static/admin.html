@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>后台管理 · 热点监测系统</title>
+    <link rel="stylesheet" href="/assets/styles.css" />
+  </head>
+  <body class="admin-body">
+    <div class="app">
+      <aside class="sidebar admin-sidebar">
+        <div class="brand">
+          <div class="brand-mark">管</div>
+          <div>
+            <h1>后台管理</h1>
+            <p>用户 · 会话 · 抓取 · 通知</p>
+          </div>
+        </div>
+        <nav>
+          <button class="nav-btn active" data-view="overview">运行概况</button>
+          <button class="nav-btn" data-view="users">用户管理</button>
+          <button class="nav-btn" data-view="sessions">会话管理</button>
+          <button class="nav-btn" data-view="schedule">定时抓取</button>
+          <button class="nav-btn" data-view="settings">通知配置</button>
+          <button class="nav-btn" data-view="jobs">抓取记录</button>
+          <button class="nav-btn" data-view="notices">通知记录</button>
+        </nav>
+        <a class="admin-entry admin-back" href="/">返回前台</a>
+        <div class="user-footer">
+          <div id="userMenu" class="user-menu hidden">
+            <a class="user-menu-item" href="/">返回前台</a>
+            <button type="button" class="user-menu-item" id="logoutBtn">退出登录</button>
+          </div>
+          <button type="button" class="user-chip" id="userMenuBtn">
+            <span class="user-avatar" id="currentUserAvatar">管</span>
+            <span class="user-meta">
+              <strong id="currentUserName">管理员</strong>
+              <span id="currentUserMeta" class="meta">admin</span>
+            </span>
+          </button>
+        </div>
+      </aside>
+
+      <main>
+        <section id="view-overview" class="view active">
+          <header class="page-head">
+            <div>
+              <h2>运行概况</h2>
+              <p>查看用户数量、定时抓取和通知发送的当前状态。</p>
+            </div>
+          </header>
+          <div id="adminStats" class="stats"></div>
+          <div class="admin-grid">
+            <article class="schedule-block">
+              <h3>用户监测主题</h3>
+              <div id="topicPills" class="source-pills"></div>
+            </article>
+            <article class="schedule-block">
+              <h3>最近一次抓取</h3>
+              <div id="latestJob" class="meta"></div>
+            </article>
+          </div>
+        </section>
+
+        <section id="view-users" class="view">
+          <header class="page-head">
+            <div>
+              <h2>用户管理</h2>
+              <p>每个用户有独立的监测主题、通知配置和会话数据。</p>
+            </div>
+          </header>
+          <form id="userCreateForm" class="settings-form user-create-form">
+            <label>用户名<input id="newUsername" maxlength="40" placeholder="例如 bob" /></label>
+            <label>显示名<input id="newDisplayName" maxlength="40" placeholder="例如 Bob" /></label>
+            <label>初始密码<input id="newPassword" type="password" placeholder="至少 4 位" /></label>
+            <label>
+              角色
+              <select id="newRole">
+                <option value="user">普通用户</option>
+                <option value="admin">管理员</option>
+              </select>
+            </label>
+            <div class="form-actions">
+              <button type="submit">新增用户</button>
+            </div>
+            <p id="userHint" class="meta"></p>
+          </form>
+          <div id="userTable" class="table"></div>
+        </section>
+
+        <section id="view-sessions" class="view">
+          <header class="page-head">
+            <div>
+              <h2>会话管理</h2>
+              <p>按用户查看智能体对话和定时抓取产生的会话。</p>
+            </div>
+            <label class="session-filter">
+              筛选用户
+              <select id="sessionUserFilter">
+                <option value="">全部用户</option>
+              </select>
+            </label>
+          </header>
+          <div class="session-admin-layout">
+            <div id="adminSessionList" class="table"></div>
+            <div id="adminSessionDetail" class="reader"></div>
+          </div>
+        </section>
+
+        <section id="view-schedule" class="view">
+          <header class="page-head">
+            <div>
+              <h2>定时抓取</h2>
+              <p>配置全局抓取开关和间隔。每个用户的监测主题在用户管理或前台个人信息中单独设置。</p>
+            </div>
+            <div class="hint-row">
+              <button type="button" id="runScheduleBtn" class="ghost">立即抓取一次</button>
+            </div>
+          </header>
+
+          <div id="scheduleStats" class="stats"></div>
+
+          <form id="scheduleForm" class="schedule-panel">
+            <div class="schedule-block">
+              <div class="block-head">
+                <h3>运行状态</h3>
+                <label class="switch">
+                  <input id="scheduleEnabled" type="checkbox" />
+                  <span>启用定时抓取</span>
+                </label>
+              </div>
+              <p id="scheduleStatusText" class="meta"></p>
+            </div>
+
+            <div class="schedule-block">
+              <h3>抓取间隔</h3>
+              <div id="intervalCards" class="interval-grid">
+                <button type="button" class="interval-card" data-minutes="5">
+                  <strong>5 分钟</strong>
+                  <span>演示更勤</span>
+                </button>
+                <button type="button" class="interval-card" data-minutes="15">
+                  <strong>15 分钟</strong>
+                  <span>较快更新</span>
+                </button>
+                <button type="button" class="interval-card active" data-minutes="30">
+                  <strong>30 分钟</strong>
+                  <span>默认节奏</span>
+                </button>
+                <button type="button" class="interval-card" data-minutes="60">
+                  <strong>1 小时</strong>
+                  <span>低频巡检</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="form-actions">
+              <button type="submit">保存定时配置</button>
+            </div>
+            <p id="scheduleHint" class="meta"></p>
+          </form>
+        </section>
+
+        <section id="view-settings" class="view">
+          <header class="page-head">
+            <div>
+              <h2>通知配置</h2>
+              <p>这里配置全局 SMTP。每个用户的接收邮箱和提醒门槛在各自账号中设置。</p>
+            </div>
+          </header>
+          <form id="settingsForm" class="settings-form">
+            <label>
+              测试接收邮箱
+              <input id="notifyEmail" type="email" placeholder="仅用于发送测试邮件" />
+            </label>
+            <label>
+              SMTP 服务器
+              <input id="smtpHost" placeholder="例如 smtp.qq.com" />
+            </label>
+            <label>
+              SMTP 端口
+              <input id="smtpPort" type="number" value="465" />
+            </label>
+            <label>
+              SMTP 账号
+              <input id="smtpUser" placeholder="发件邮箱账号" />
+            </label>
+            <label>
+              SMTP 授权码
+              <input id="smtpPassword" type="password" placeholder="未修改请留空" />
+            </label>
+            <label>
+              发件人
+              <input id="smtpFrom" placeholder="默认同 SMTP 账号" />
+            </label>
+            <label class="check-row">
+              <input id="smtpSsl" type="checkbox" checked />
+              使用 SSL
+            </label>
+            <div class="form-actions">
+              <button type="submit">保存配置</button>
+              <button type="button" id="testEmailBtn" class="ghost">发送测试邮件</button>
+            </div>
+            <p id="settingsHint" class="meta"></p>
+          </form>
+        </section>
+
+        <section id="view-jobs" class="view">
+          <header class="page-head">
+            <div>
+              <h2>抓取记录</h2>
+              <p>查看定时执行和手动执行的结果。</p>
+            </div>
+          </header>
+          <div id="jobTimeline" class="timeline"></div>
+        </section>
+
+        <section id="view-notices" class="view">
+          <header class="page-head">
+            <div>
+              <h2>通知记录</h2>
+              <p>查看站内通知和邮件发送状态。</p>
+            </div>
+          </header>
+          <div id="noticeTable" class="table"></div>
+        </section>
+      </main>
+    </div>
+    <script src="/assets/admin.js"></script>
+  </body>
+</html>

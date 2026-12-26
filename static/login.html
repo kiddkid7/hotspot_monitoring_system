@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>登录 · 热点监测系统</title>
+    <link rel="stylesheet" href="/assets/styles.css" />
+  </head>
+  <body class="login-body">
+    <main class="login-card">
+      <div class="brand">
+        <div class="brand-mark">智</div>
+        <div>
+          <h1>热点监测系统</h1>
+          <p>登录后进入个人监测工作台</p>
+        </div>
+      </div>
+      <form id="loginForm" class="login-form">
+        <label>
+          用户名
+          <input id="username" autocomplete="username" placeholder="例如 demo" />
+        </label>
+        <label>
+          密码
+          <input id="password" type="password" autocomplete="current-password" placeholder="请输入密码" />
+        </label>
+        <button type="submit">登录</button>
+        <p id="loginHint" class="meta"></p>
+      </form>
+      <div class="login-accounts">
+        <p class="meta">演示账号</p>
+        <button type="button" class="ghost" data-user="demo" data-pass="demo123">普通用户 demo / demo123</button>
+        <button type="button" class="ghost" data-user="alice" data-pass="alice123">普通用户 alice / alice123</button>
+        <button type="button" class="ghost" data-user="admin" data-pass="admin123">管理员 admin / admin123</button>
+      </div>
+    </main>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      async function login(username, password) {
+        $("loginHint").textContent = "正在登录…";
+        const response = await fetch("/api/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          $("loginHint").textContent = data.detail || "登录失败";
+          return;
+        }
+        location.href = data.user.role === "admin" ? "/admin" : "/";
+      }
+      $("loginForm").addEventListener("submit", (event) => {
+        event.preventDefault();
+        login($("username").value.trim(), $("password").value);
+      });
+      document.querySelectorAll(".login-accounts .ghost").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          $("username").value = btn.dataset.user;
+          $("password").value = btn.dataset.pass;
+          login(btn.dataset.user, btn.dataset.pass);
+        });
+      });
+    </script>
+  </body>
+</html>
