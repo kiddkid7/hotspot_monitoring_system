@@ -434,6 +434,7 @@ function renderCurrentUser(user) {
   $("currentUserMeta").textContent = user.username;
   renderAvatar($("currentUserAvatar"), user);
   $("adminEntry").classList.toggle("hidden", user.role !== "admin");
+  $("adminNavEntry")?.classList.toggle("hidden", user.role !== "admin");
 }
 
 function closeUserMenu() {

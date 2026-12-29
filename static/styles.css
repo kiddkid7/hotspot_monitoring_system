@@ -76,6 +76,10 @@ nav { display: grid; gap: 8px; }
   padding: 10px 12px;
   font-weight: 600;
 }
+.nav-btn.admin-entry {
+  text-align: left;
+  margin-top: 8px;
+}
 .side-block { min-height: 0; overflow: auto; flex: 1; }
 .admin-sidebar { background: #f8fbff; }
 .admin-sidebar .admin-back { margin-top: auto; }

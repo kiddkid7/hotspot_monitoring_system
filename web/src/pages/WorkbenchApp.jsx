@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
   ChatCircle,
+  GearSix,
   ListChecks,
   Newspaper,
   SignOut,
@@ -249,29 +250,34 @@ export default function WorkbenchApp() {
     { label: "智能体", view: "workbench", icon: <ChatCircle size={18} /> },
     { label: "监测任务", view: "tasks", icon: <ListChecks size={18} /> },
     { label: "简报中心", view: "reports", icon: <Newspaper size={18} /> },
-    { label: "热点通知", view: "notifications", icon: <Bell size={18} /> },
+    { label: "热点发现", view: "notifications", icon: <Bell size={18} /> },
+    ...(user?.role === "admin"
+      ? [{ label: "管理端", href: "/admin", icon: <GearSix size={18} /> }]
+      : []),
   ].map((item) => ({
     label: item.label,
-    href: "/",
-    active: view === item.view,
+    href: item.href || "/",
+    active: item.view ? view === item.view : false,
     icon: item.icon,
-    onClick: (event) => {
-      event.preventDefault();
-      setView(item.view);
-    },
+    onClick: item.view
+      ? (event) => {
+          event.preventDefault();
+          setView(item.view);
+        }
+      : undefined,
   }));
 
   return (
     <Shell
       brand="热点监测系统"
-      subtitle="智能监测 · 简报 · 通知"
+      subtitle="智能监测 · 简报 · 发现"
       mark="智"
       links={links}
       footer={
         <div className="relative">
           {user?.role === "admin" && (
             <a href="/admin" className="mb-3 flex h-10 items-center justify-center rounded-xl border border-blue-100 text-sm text-blue-800 hover:bg-blue-50">
-              后台管理
+              管理端
             </a>
           )}
           {menuOpen && (
@@ -514,7 +520,7 @@ export default function WorkbenchApp() {
 
       {view === "notifications" && (
         <section>
-          <PageHead title="热点通知" description="只保留达到提醒门槛的内容，并附上总述、建议和原文跳转。" />
+          <PageHead title="热点发现" description="只保留达到提醒门槛的内容，并附上总述、建议和原文跳转。" />
           <div className="mb-4 flex flex-wrap gap-2">
             {[["all", "全部"], ["inbox", "站内"], ["email", "邮件"]].map(([key, label]) => (
               <button key={key} type="button" className={`h-9 cursor-pointer rounded-full px-3 text-sm ${noticeFilter === key ? "bg-blue-700 text-white" : "border border-blue-100 bg-white text-blue-800"}`} onClick={() => setNoticeFilter(key)}>
@@ -566,7 +572,7 @@ export default function WorkbenchApp() {
                 </article>
               );
             })}
-            {!noticeGroups.length && <p className="text-sm text-slate-500">这个分类下还没有通知。</p>}
+            {!noticeGroups.length && <p className="text-sm text-slate-500">这个分类下还没有发现内容。</p>}
           </div>
         </section>
       )}
