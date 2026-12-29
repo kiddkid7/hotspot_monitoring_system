@@ -12,11 +12,12 @@ import {
 import { BentoGrid } from "@/components/ui/bento-grid";
 import { Avatar } from "@/components/Avatar";
 import { Field, PageHead, Shell, StatCard, buttonClass, ghostButtonClass, inputClass } from "@/components/Shell";
-import { apiFetch, apiJson } from "@/lib/api";
+import { apiJson } from "@/lib/api";
 import {
   CHANNEL_LABEL,
   JOB_STATUS,
   ROLE_LABEL,
+  SESSION_INTENT,
   SESSION_STATUS,
   STATUS_LABEL,
   TRIGGER_LABEL,
@@ -46,9 +47,16 @@ export default function AdminApp() {
   const [settingsHint, setSettingsHint] = useState("");
   const [userHint, setUserHint] = useState("");
   const [newUser, setNewUser] = useState({ username: "", display_name: "", password: "", role: "user" });
-  const [selectedUserId, setSelectedUserId] = useState("");
+  const [editUser, setEditUser] = useState({ id: null, username: "", display_name: "", role: "user", status: "active", password: "" });
+  const [userDialog, setUserDialog] = useState(null);
+  const [userQuery, setUserQuery] = useState("");
+  const [appliedUserQuery, setAppliedUserQuery] = useState("");
   const [selectedSessionId, setSelectedSessionId] = useState(null);
   const [sessionDetail, setSessionDetail] = useState(null);
+  const [sessionHint, setSessionHint] = useState("");
+  const [sessionQuery, setSessionQuery] = useState({ user_id: "", intent: "", status: "", keyword: "" });
+  const [appliedSessionQuery, setAppliedSessionQuery] = useState({ user_id: "", intent: "", status: "", keyword: "" });
+  const [sessionDialog, setSessionDialog] = useState(false);
 
   async function refreshAdmin(syncForm = true) {
     const next = await apiJson("/api/admin/overview");
@@ -59,7 +67,13 @@ export default function AdminApp() {
     }
     setSettings(next.settings || {});
     if (selectedSessionId) {
-      setSessionDetail(await apiJson(`/api/sessions/${selectedSessionId}`));
+      try {
+        const detail = await apiJson(`/api/admin/sessions/${selectedSessionId}`);
+        setSessionDetail(detail);
+      } catch {
+        setSelectedSessionId(null);
+        setSessionDetail(null);
+      }
     }
     setReady(true);
   }
@@ -76,9 +90,18 @@ export default function AdminApp() {
     return () => clearInterval(timer);
   }, [view, scheduleDirty, selectedSessionId]);
 
-  const sessions = selectedUserId
-    ? (data.sessions || []).filter((item) => String(item.user_id) === String(selectedUserId))
-    : data.sessions || [];
+  const sessionKeywords = [...new Set((data.sessions || []).map((item) => item.keyword).filter(Boolean))].sort();
+  const sessions = (data.sessions || []).filter((item) => {
+    if (appliedSessionQuery.user_id && String(item.user_id) !== String(appliedSessionQuery.user_id)) return false;
+    if (appliedSessionQuery.intent && String(item.intent || "") !== appliedSessionQuery.intent) return false;
+    if (appliedSessionQuery.status && item.status !== appliedSessionQuery.status) return false;
+    if (appliedSessionQuery.keyword && (item.keyword || "") !== appliedSessionQuery.keyword) return false;
+    return true;
+  });
+  const visibleUsers = (data.users || []).filter((item) => {
+    const text = `${item.username} ${item.display_name || ""} ${item.role} ${item.status} ${ROLE_LABEL[item.role] || ""} ${USER_STATUS[item.status] || ""}`.toLowerCase();
+    return text.includes(appliedUserQuery.trim().toLowerCase());
+  });
   const unread = (data.notifications || []).filter((item) => item.channel === "inbox" && item.status === "unread").length;
   const sent = (data.notifications || []).filter((item) => item.channel === "email" && item.status === "sent").length;
   const latest = (data.schedule?.jobs || [])[0];
@@ -176,137 +199,365 @@ export default function AdminApp() {
 
       {view === "users" && (
         <section>
-          <PageHead title="用户管理" description="每个用户有独立的监测主题、通知配置和会话数据。" />
-          <form
-            className="mb-4 grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 md:grid-cols-2"
-            onSubmit={async (event) => {
-              event.preventDefault();
-              try {
-                await apiJson("/api/admin/users", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify(newUser),
-                });
+          <PageHead title="用户管理" description="在表格中查看用户，并通过弹窗新增或编辑账号。" />
+          <div className="mb-3 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <form
+              className="flex w-full flex-col gap-2 sm:flex-row sm:items-center md:max-w-xl"
+              onSubmit={(event) => {
+                event.preventDefault();
+                setAppliedUserQuery(userQuery);
+              }}
+            >
+              <input className={`${inputClass} w-full`} value={userQuery} placeholder="按用户名、显示名、角色或状态查询" onChange={(event) => setUserQuery(event.target.value)} />
+              <button className={`${buttonClass} shrink-0 whitespace-nowrap`} type="submit">搜索</button>
+            </form>
+            <button
+              type="button"
+              className={`${buttonClass} shrink-0 whitespace-nowrap`}
+              onClick={() => {
                 setNewUser({ username: "", display_name: "", password: "", role: "user" });
-                setUserHint("用户已创建。");
-                await refreshAdmin();
-              } catch (error) {
-                setUserHint(error.message);
-              }
-            }}
-          >
-            <Field label="用户名"><input className={inputClass} value={newUser.username} onChange={(event) => setNewUser({ ...newUser, username: event.target.value })} /></Field>
-            <Field label="显示名"><input className={inputClass} value={newUser.display_name} onChange={(event) => setNewUser({ ...newUser, display_name: event.target.value })} /></Field>
-            <Field label="初始密码"><input className={inputClass} type="password" value={newUser.password} onChange={(event) => setNewUser({ ...newUser, password: event.target.value })} /></Field>
-            <Field label="角色">
-              <select className={inputClass} value={newUser.role} onChange={(event) => setNewUser({ ...newUser, role: event.target.value })}>
-                <option value="user">普通用户</option>
-                <option value="admin">管理员</option>
-              </select>
-            </Field>
-            <button className={buttonClass} type="submit">新增用户</button>
-            <p className="text-sm text-slate-500">{userHint}</p>
-          </form>
-          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
-            {(data.users || []).map((item) => (
-              <div key={item.id} className="flex flex-col gap-2 border-b border-slate-100 px-4 py-3 last:border-b-0 md:flex-row md:items-center md:justify-between">
-                <div>
-                  <strong>{item.display_name || item.username}</strong>
-                  <p className="text-sm text-slate-500">{item.username} · {ROLE_LABEL[item.role] || item.role} · 会话 {item.session_count || 0} 条</p>
-                  <p className="text-sm text-slate-500">主题：{item.schedule_keywords || "未配置"} · 邮箱：{item.notify_email || "未填写"}</p>
-                </div>
-                <button
-                  type="button"
-                  className={ghostButtonClass}
-                  onClick={async () => {
-                    await apiFetch(`/api/admin/users/${item.id}`, {
-                      method: "PUT",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ status: item.status === "active" ? "disabled" : "active" }),
-                    });
-                    await refreshAdmin();
-                  }}
-                >
-                  {item.status === "active" ? "停用" : "启用"} · {USER_STATUS[item.status] || item.status}
-                </button>
-              </div>
-            ))}
+                setUserHint("");
+                setUserDialog("create");
+              }}
+            >
+              新增
+            </button>
           </div>
+          {userHint && !userDialog && <p className="mb-3 text-sm text-slate-500">{userHint}</p>}
+          <div className="max-h-[62vh] overflow-auto rounded-2xl border border-slate-200 bg-white">
+            <table className="min-w-full text-left text-sm">
+              <thead className="bg-slate-50 text-slate-500">
+                <tr>
+                  <th className="px-4 py-3 font-medium">编号</th>
+                  <th className="px-4 py-3 font-medium">用户名</th>
+                  <th className="px-4 py-3 font-medium">显示名</th>
+                  <th className="px-4 py-3 font-medium">角色</th>
+                  <th className="px-4 py-3 font-medium">状态</th>
+                  <th className="px-4 py-3 font-medium">会话数</th>
+                  <th className="px-4 py-3 font-medium">创建时间</th>
+                  <th className="px-4 py-3 font-medium">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleUsers.map((item) => (
+                  <tr key={item.id} className="border-t border-slate-100">
+                    <td className="px-4 py-3">{item.id}</td>
+                    <td className="px-4 py-3">{item.username}</td>
+                    <td className="px-4 py-3">{item.display_name || item.username}</td>
+                    <td className="px-4 py-3">{ROLE_LABEL[item.role] || item.role}</td>
+                    <td className="px-4 py-3">{USER_STATUS[item.status] || item.status}</td>
+                    <td className="px-4 py-3">{item.session_count || 0}</td>
+                    <td className="px-4 py-3">{item.created_at || "-"}</td>
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          className={ghostButtonClass}
+                          onClick={() => {
+                            setEditUser({
+                              id: item.id,
+                              username: item.username,
+                              display_name: item.display_name || "",
+                              role: item.role || "user",
+                              status: item.status || "active",
+                              password: "",
+                            });
+                            setUserHint("");
+                            setUserDialog("edit");
+                          }}
+                        >
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          className={ghostButtonClass}
+                          onClick={async () => {
+                            if (!window.confirm(`确定删除用户 ${item.username} 吗？其会话和相关数据会一并删除。`)) return;
+                            try {
+                              await apiJson(`/api/admin/users/${item.id}`, { method: "DELETE" });
+                              setUserHint("用户已删除。");
+                              await refreshAdmin();
+                            } catch (error) {
+                              setUserHint(error.message);
+                            }
+                          }}
+                        >
+                          删除
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {ready && !visibleUsers.length && <p className="px-4 py-6 text-sm text-slate-500">没有匹配的用户。</p>}
+          </div>
+          {userDialog && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" onClick={() => setUserDialog(null)}>
+              <form
+                className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-xl"
+                onClick={(event) => event.stopPropagation()}
+                onSubmit={async (event) => {
+                  event.preventDefault();
+                  try {
+                    if (userDialog === "create") {
+                      await apiJson("/api/admin/users", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(newUser),
+                      });
+                      setNewUser({ username: "", display_name: "", password: "", role: "user" });
+                      setUserHint("用户已创建。");
+                    } else {
+                      const payload = {
+                        display_name: editUser.display_name,
+                        role: editUser.role,
+                        status: editUser.status,
+                      };
+                      if (editUser.password) payload.password = editUser.password;
+                      await apiJson(`/api/admin/users/${editUser.id}`, {
+                        method: "PUT",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(payload),
+                      });
+                      setUserHint("用户已更新。");
+                    }
+                    setUserDialog(null);
+                    await refreshAdmin();
+                  } catch (error) {
+                    setUserHint(error.message);
+                  }
+                }}
+              >
+                <h3 className="text-lg font-semibold text-slate-900">{userDialog === "create" ? "新增用户" : "编辑用户"}</h3>
+                <div className="mt-4 grid gap-3 md:grid-cols-2">
+                  {userDialog === "create" ? (
+                    <>
+                      <Field label="用户名"><input className={inputClass} value={newUser.username} onChange={(event) => setNewUser({ ...newUser, username: event.target.value })} /></Field>
+                      <Field label="显示名"><input className={inputClass} value={newUser.display_name} onChange={(event) => setNewUser({ ...newUser, display_name: event.target.value })} /></Field>
+                      <Field label="初始密码"><input className={inputClass} type="password" value={newUser.password} onChange={(event) => setNewUser({ ...newUser, password: event.target.value })} /></Field>
+                      <Field label="角色">
+                        <select className={inputClass} value={newUser.role} onChange={(event) => setNewUser({ ...newUser, role: event.target.value })}>
+                          <option value="user">普通用户</option>
+                          <option value="admin">管理员</option>
+                        </select>
+                      </Field>
+                    </>
+                  ) : (
+                    <>
+                      <Field label="用户名"><input className={inputClass} value={editUser.username} readOnly /></Field>
+                      <Field label="显示名"><input className={inputClass} value={editUser.display_name} onChange={(event) => setEditUser({ ...editUser, display_name: event.target.value })} /></Field>
+                      <Field label="角色">
+                        <select className={inputClass} value={editUser.role} onChange={(event) => setEditUser({ ...editUser, role: event.target.value })}>
+                          <option value="user">普通用户</option>
+                          <option value="admin">管理员</option>
+                        </select>
+                      </Field>
+                      <Field label="状态">
+                        <select className={inputClass} value={editUser.status} onChange={(event) => setEditUser({ ...editUser, status: event.target.value })}>
+                          <option value="active">启用</option>
+                          <option value="disabled">停用</option>
+                        </select>
+                      </Field>
+                      <Field label="新密码"><input className={inputClass} type="password" value={editUser.password} placeholder="不修改请留空" onChange={(event) => setEditUser({ ...editUser, password: event.target.value })} /></Field>
+                    </>
+                  )}
+                </div>
+                {userHint && <p className="mt-3 text-sm text-slate-500">{userHint}</p>}
+                <div className="mt-4 flex justify-end gap-2">
+                  <button type="button" className={ghostButtonClass} onClick={() => setUserDialog(null)}>取消</button>
+                  <button className={buttonClass} type="submit">{userDialog === "create" ? "创建" : "保存"}</button>
+                </div>
+              </form>
+            </div>
+          )}
         </section>
       )}
 
       {view === "sessions" && (
         <section>
-          <PageHead
-            title="会话管理"
-            description="按用户查看智能体对话和定时抓取产生的会话。"
-            actions={
-              <select className={inputClass} value={selectedUserId} onChange={(event) => { setSelectedUserId(event.target.value); setSelectedSessionId(null); setSessionDetail(null); }}>
+          <PageHead title="会话管理" description="按用户、类型、状态和主题分类查询会话，并可查看详情和删除。" />
+          <form
+            className="mb-4 grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 md:grid-cols-5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              setAppliedSessionQuery(sessionQuery);
+              setSelectedSessionId(null);
+              setSessionDetail(null);
+              setSessionDialog(false);
+            }}
+          >
+            <Field label="所属用户">
+              <select className={inputClass} value={sessionQuery.user_id} onChange={(event) => setSessionQuery({ ...sessionQuery, user_id: event.target.value })}>
                 <option value="">全部用户</option>
                 {(data.users || []).map((item) => <option key={item.id} value={item.id}>{item.display_name || item.username}</option>)}
               </select>
-            }
-          />
-          <div className="grid gap-4 lg:grid-cols-[280px_1fr]">
-            <div className="max-h-[70vh] overflow-auto rounded-2xl border border-slate-200 bg-white">
-              {sessions.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`block w-full cursor-pointer border-b border-slate-100 px-4 py-3 text-left last:border-b-0 ${Number(item.id) === Number(selectedSessionId) ? "bg-slate-100" : ""}`}
-                  onClick={async () => {
-                    setSelectedSessionId(item.id);
-                    setSessionDetail(await apiJson(`/api/sessions/${item.id}`));
-                  }}
-                >
-                  <strong className="block truncate">#{item.id} {item.keyword || item.user_goal}</strong>
-                  <p className="text-xs text-slate-500">{item.display_name || item.username} · {SESSION_STATUS[item.status] || item.status}</p>
-                </button>
-              ))}
-              {ready && !sessions.length && <p className="px-4 py-6 text-sm text-slate-500">还没有会话。</p>}
-            </div>
-            <article className="max-h-[70vh] overflow-auto rounded-2xl border border-slate-200 bg-white p-5">
-              {sessionDetail ? (
-                <>
-                  <h3 className="text-lg font-semibold">#{sessionDetail.session?.id} {sessionDetail.session?.keyword || sessionDetail.session?.user_goal}</h3>
-                  <p className="mt-2 text-sm text-slate-600">{sessionDetail.session?.user_goal}</p>
-                  <p className="mt-1 text-xs text-slate-500">{sessionDetail.session?.display_name || sessionDetail.session?.username} · {SESSION_STATUS[sessionDetail.session?.status] || sessionDetail.session?.status} · {sessionDetail.session?.created_at}</p>
-                  {(sessionDetail.reports || [])[0]?.summary && (
-                    <section className="mt-4 rounded-xl bg-slate-50 p-4">
-                      <h4 className="font-medium">Agent 总述</h4>
-                      <p className="mt-2 text-sm leading-6 text-slate-700">{sessionDetail.reports[0].summary}</p>
-                    </section>
-                  )}
+            </Field>
+            <Field label="类型">
+              <select className={inputClass} value={sessionQuery.intent} onChange={(event) => setSessionQuery({ ...sessionQuery, intent: event.target.value })}>
+                <option value="">全部类型</option>
+                {Object.entries(SESSION_INTENT).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </Field>
+            <Field label="状态">
+              <select className={inputClass} value={sessionQuery.status} onChange={(event) => setSessionQuery({ ...sessionQuery, status: event.target.value })}>
+                <option value="">全部状态</option>
+                <option value="done">已完成</option>
+                <option value="running">进行中</option>
+                <option value="failed">失败</option>
+              </select>
+            </Field>
+            <Field label="主题">
+              <select className={inputClass} value={sessionQuery.keyword} onChange={(event) => setSessionQuery({ ...sessionQuery, keyword: event.target.value })}>
+                <option value="">全部主题</option>
+                {sessionKeywords.map((keyword) => <option key={keyword} value={keyword}>{keyword}</option>)}
+              </select>
+            </Field>
+            <div className="flex items-end"><button className={`${buttonClass} w-full whitespace-nowrap`} type="submit">查询</button></div>
+          </form>
+          {sessionHint && !sessionDialog && <p className="mb-3 text-sm text-slate-500">{sessionHint}</p>}
+          <div className="max-h-[68vh] overflow-auto rounded-2xl border border-slate-200 bg-white">
+            <table className="min-w-full whitespace-nowrap text-left text-sm">
+              <thead className="bg-slate-50 text-slate-500">
+                <tr>
+                  <th className="px-4 py-3 font-medium">编号</th>
+                  <th className="px-4 py-3 font-medium">所属用户</th>
+                  <th className="px-4 py-3 font-medium">标题</th>
+                  <th className="px-4 py-3 font-medium">类型</th>
+                  <th className="px-4 py-3 font-medium">主题</th>
+                  <th className="px-4 py-3 font-medium">状态</th>
+                  <th className="px-4 py-3 font-medium">创建时间</th>
+                  <th className="sticky right-0 bg-slate-50 px-4 py-3 font-medium">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sessions.map((item) => (
+                  <tr
+                    key={item.id}
+                    className={`border-t border-slate-100 ${Number(item.id) === Number(selectedSessionId) ? "bg-slate-50" : ""}`}
+                  >
+                    <td className="px-4 py-3">{item.id}</td>
+                    <td className="px-4 py-3">{item.display_name || item.username || "未分配用户"}</td>
+                    <td className="px-4 py-3">{item.user_goal}</td>
+                    <td className="px-4 py-3">{SESSION_INTENT[item.intent] || item.intent || "-"}</td>
+                    <td className="px-4 py-3">{item.keyword || "-"}</td>
+                    <td className="px-4 py-3">{SESSION_STATUS[item.status] || item.status}</td>
+                    <td className="px-4 py-3">{item.created_at || "-"}</td>
+                    <td className={`sticky right-0 px-4 py-3 ${Number(item.id) === Number(selectedSessionId) ? "bg-slate-50" : "bg-white"}`}>
+                      <div className="flex flex-nowrap gap-2">
+                        <button
+                          type="button"
+                          className={`${ghostButtonClass} h-9 px-3`}
+                          onClick={async () => {
+                            try {
+                              const detail = await apiJson(`/api/admin/sessions/${item.id}`);
+                              setSelectedSessionId(item.id);
+                              setSessionDetail(detail);
+                              setSessionHint("");
+                              setSessionDialog(true);
+                            } catch (error) {
+                              setSessionHint(error.message);
+                            }
+                          }}
+                        >
+                          查看
+                        </button>
+                        <button
+                          type="button"
+                          className={`${ghostButtonClass} h-9 px-3`}
+                          onClick={async (event) => {
+                            event.stopPropagation();
+                            if (!window.confirm("确定删除这条会话吗？")) return;
+                            try {
+                              await apiJson(`/api/admin/sessions/${item.id}`, { method: "DELETE" });
+                              if (Number(selectedSessionId) === Number(item.id)) {
+                                setSelectedSessionId(null);
+                                setSessionDetail(null);
+                                setSessionDialog(false);
+                              }
+                              setSessionHint("会话已删除。");
+                              await refreshAdmin();
+                            } catch (error) {
+                              setSessionHint(error.message);
+                            }
+                          }}
+                        >
+                          删除
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {ready && !sessions.length && <p className="px-4 py-6 text-sm text-slate-500">没有匹配的会话。</p>}
+          </div>
+          {sessionDialog && sessionDetail && (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+              onClick={() => {
+                setSessionDialog(false);
+                setSelectedSessionId(null);
+                setSessionDetail(null);
+              }}
+            >
+              <article
+                className="max-h-[86vh] w-full max-w-3xl overflow-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-lg font-semibold">#{sessionDetail.session?.id} {sessionDetail.session?.keyword || sessionDetail.session?.user_goal}</h3>
+                    <p className="mt-2 text-sm text-slate-600">{sessionDetail.session?.user_goal}</p>
+                    <p className="mt-1 text-xs text-slate-500">{sessionDetail.session?.display_name || sessionDetail.session?.username} · {SESSION_INTENT[sessionDetail.session?.intent] || sessionDetail.session?.intent || "未分类"} · {SESSION_STATUS[sessionDetail.session?.status] || sessionDetail.session?.status} · {sessionDetail.session?.created_at}</p>
+                  </div>
+                  <button
+                    type="button"
+                    className={ghostButtonClass}
+                    onClick={() => {
+                      setSessionDialog(false);
+                      setSelectedSessionId(null);
+                      setSessionDetail(null);
+                    }}
+                  >
+                    关闭
+                  </button>
+                </div>
+                {(sessionDetail.reports || [])[0]?.summary && (
+                  <section className="mt-4 rounded-xl bg-slate-50 p-4">
+                    <h4 className="font-medium">Agent 总述</h4>
+                    <p className="mt-2 text-sm leading-6 text-slate-700">{sessionDetail.reports[0].summary}</p>
+                  </section>
+                )}
+                <div className="mt-4 flex flex-col gap-2">
+                  {(sessionDetail.hotspots || []).slice(0, 8).map((item, index) => (
+                    <div key={`${item.title}-${index}`} className="rounded-xl bg-slate-50 p-3">
+                      <strong>{cleanText(item.title)}</strong>
+                      {item.summary && <p className="mt-1 text-sm text-slate-600">{cleanText(item.summary)}</p>}
+                      <p className="text-xs text-slate-500">{item.source}</p>
+                    </div>
+                  ))}
+                </div>
+                {(sessionDetail.reports || [])[0]?.suggestion && (
+                  <section className="mt-4 rounded-xl bg-amber-50 p-4">
+                    <h4 className="font-medium">建议</h4>
+                    <p className="mt-2 text-sm leading-6 text-slate-700">{sessionDetail.reports[0].suggestion}</p>
+                  </section>
+                )}
+                {!!(sessionDetail.messages || []).length && (
                   <div className="mt-4 flex flex-col gap-2">
-                    {(sessionDetail.hotspots || []).slice(0, 8).map((item, index) => (
-                      <div key={`${item.title}-${index}`} className="rounded-xl bg-slate-50 p-3">
-                        <strong>{cleanText(item.title)}</strong>
-                        {item.summary && <p className="mt-1 text-sm text-slate-600">{cleanText(item.summary)}</p>}
-                        <p className="text-xs text-slate-500">{item.source}</p>
+                    <h4 className="font-medium">对话记录</h4>
+                    {sessionDetail.messages.map((item, index) => (
+                      <div key={`${item.role}-${index}`} className="rounded-xl border border-slate-100 p-3 text-sm leading-6">
+                        <p className="mb-1 text-xs text-slate-500">{item.role === "user" ? "用户" : "智能体"}</p>
+                        {item.content}
                       </div>
                     ))}
                   </div>
-                  {(sessionDetail.reports || [])[0]?.suggestion && (
-                    <section className="mt-4 rounded-xl bg-amber-50 p-4">
-                      <h4 className="font-medium">建议</h4>
-                      <p className="mt-2 text-sm leading-6 text-slate-700">{sessionDetail.reports[0].suggestion}</p>
-                    </section>
-                  )}
-                  {!!(sessionDetail.messages || []).length && (
-                    <div className="mt-4 flex flex-col gap-2">
-                      <h4 className="font-medium">对话记录</h4>
-                      {sessionDetail.messages.map((item, index) => (
-                        <div key={`${item.role}-${index}`} className="rounded-xl border border-slate-100 p-3 text-sm leading-6">
-                          <p className="mb-1 text-xs text-slate-500">{item.role === "user" ? "用户" : "智能体"}</p>
-                          {item.content}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </>
-              ) : <p className="text-sm text-slate-500">选择左侧会话后，可查看该用户的热点结果。</p>}
-            </article>
-          </div>
+                )}
+              </article>
+            </div>
+          )}
         </section>
       )}
 
@@ -314,7 +565,7 @@ export default function AdminApp() {
         <section>
           <PageHead
             title="定时抓取"
-            description="配置全局抓取开关和间隔。每个用户的监测主题在用户管理或前台监测任务中单独设置。"
+            description="配置全局抓取开关和间隔。每个用户的监测主题在前台监测任务或个人信息中单独设置。"
             actions={<button type="button" className={ghostButtonClass} onClick={async () => {
               setScheduleHint("正在为各用户抓取热点…");
               try {

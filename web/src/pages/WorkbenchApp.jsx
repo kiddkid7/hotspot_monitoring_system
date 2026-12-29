@@ -5,7 +5,9 @@ import {
   GearSix,
   ListChecks,
   Newspaper,
+  Plus,
   SignOut,
+  Trash,
   User,
 } from "@phosphor-icons/react";
 import { BentoGrid } from "@/components/ui/bento-grid";
@@ -26,7 +28,7 @@ import {
   parseList,
 } from "@/lib/format";
 
-const DEFAULT_GREETING = "你好。我是热点监测智能体。你可以先和我聊聊，也可以直接说“帮我看看最近 DeepSeek 有没有重要动态”。";
+const DEFAULT_GREETING = "你好。我是热点检索助手。直接说出主题即可，例如“帮我看看最近 DeepSeek 有没有重要动态”。";
 const PROMPTS = [
   ["打个招呼", "你好"],
   ["DeepSeek 热点", "帮我看看最近 DeepSeek 有没有重要动态"],
@@ -160,6 +162,25 @@ export default function WorkbenchApp() {
     setMessages([{ role: "agent", content: DEFAULT_GREETING }]);
   }
 
+  async function createSession() {
+    const data = await apiJson("/api/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user_goal: "新会话" }),
+    });
+    const id = data.session?.session?.id;
+    resetChat();
+    if (id) setSessionId(id);
+    await refreshOverview();
+  }
+
+  async function deleteSession(id) {
+    if (!window.confirm("确定删除这条会话吗？")) return;
+    await apiJson(`/api/sessions/${id}`, { method: "DELETE" });
+    if (Number(sessionId) === Number(id)) resetChat();
+    await refreshOverview();
+  }
+
   async function openSession(id) {
     const data = await apiJson(`/api/sessions/${id}`);
     setView("workbench");
@@ -272,6 +293,7 @@ export default function WorkbenchApp() {
       brand="热点监测系统"
       subtitle="智能监测 · 简报 · 发现"
       mark="智"
+      fill={view === "workbench"}
       links={links}
       footer={
         <div className="relative">
@@ -308,103 +330,118 @@ export default function WorkbenchApp() {
       }
     >
       {view === "workbench" && (
-        <section>
-          <PageHead
-            title="智能体"
-            description="可以正常对话，也可以让我检索热点。检索过程会流式回复，主题简报由定时抓取生成。"
-            actions={
-              <div className="flex flex-wrap gap-2">
-                {PROMPTS.map(([label, prompt]) => (
-                  <button key={label} type="button" className="h-9 cursor-pointer rounded-full border border-blue-100 bg-white px-3 text-sm text-blue-800 hover:bg-blue-50" onClick={() => runChat(prompt)}>
-                    {label}
-                  </button>
-                ))}
-                <button type="button" className={ghostButtonClass} onClick={resetChat} disabled={running}>新对话</button>
-              </div>
-            }
-          />
-          <div className="mb-4 rounded-2xl border border-blue-100 bg-white p-3">
-            <p className="mb-2 text-xs text-slate-500">最近会话</p>
-            <div className="flex flex-wrap gap-2">
-              {(overview.sessions || []).slice(0, 6).map((item) => (
-                <button key={item.id} type="button" className="min-w-40 max-w-56 cursor-pointer rounded-xl border border-blue-50 bg-slate-50 px-3 py-2 text-left hover:bg-blue-50" onClick={() => openSession(item.id)}>
-                  <strong className="block truncate text-sm">#{item.id} {item.keyword || item.user_goal}</strong>
-                  <span className="text-xs text-slate-500">{SESSION_STATUS[item.status] || item.status} · {item.created_at}</span>
+        <section className="flex h-full min-h-0 flex-col">
+          <div className="shrink-0">
+            <PageHead
+              title="智能体"
+              description="输入主题后检索热点。检索过程会流式回复，主题简报由定时抓取生成。"
+              actions={
+                <div className="flex flex-wrap gap-2">
+                  {PROMPTS.map(([label, prompt]) => (
+                    <button key={label} type="button" className="h-9 cursor-pointer rounded-full border border-blue-100 bg-white px-3 text-sm text-blue-800 hover:bg-blue-50" onClick={() => runChat(prompt)}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              }
+            />
+          </div>
+          <div className="grid min-h-0 flex-1 grid-rows-[minmax(140px,32%)_minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(240px,32%)_minmax(0,1fr)] lg:grid-rows-1">
+            <aside className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-blue-100 bg-white">
+              <div className="flex shrink-0 items-center justify-between border-b border-blue-50 px-3 py-3">
+                <p className="text-sm font-medium text-slate-800">最近会话</p>
+                <button type="button" className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-xl border border-blue-100 px-3 text-sm text-blue-800 hover:bg-blue-50" onClick={() => createSession().catch(() => {})}>
+                  <Plus size={16} /> 新建
                 </button>
-              ))}
-              {!ready && <p className="text-sm text-slate-500">正在加载会话…</p>}
-              {ready && !overview.sessions?.length && <p className="text-sm text-slate-500">还没有会话</p>}
-            </div>
-          </div>
-          <div className="rounded-2xl border border-blue-100 bg-white">
-            <div ref={chatRef} className="flex max-h-[52vh] min-h-[320px] flex-col gap-3 overflow-auto p-4">
-              {messages.map((item, index) => (
-                <div key={`${item.role}-${index}`} className={`max-w-[80%] rounded-2xl px-4 py-3 text-sm leading-6 ${item.role === "user" ? "ml-auto bg-blue-700 text-white" : "bg-slate-50 text-slate-800"} ${item.streaming ? "opacity-90" : ""}`}>
-                  {item.content || (item.streaming ? "正在回复…" : "")}
-                </div>
-              ))}
-            </div>
-            <form
-              className="flex gap-2 border-t border-blue-50 p-3"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const message = input.trim();
-                if (!message) return;
-                setInput("");
-                runChat(message);
-              }}
-            >
-              <input className={`${inputClass} flex-1`} maxLength={200} placeholder="可以闲聊，也可以问某个主题的最新动态" value={input} onChange={(event) => setInput(event.target.value)} />
-              <button className={buttonClass} disabled={running} type="submit">发送</button>
-            </form>
-          </div>
-          {!!hotspots.length && (
-            <div className="mt-5">
-              <div className="mb-3 flex items-center justify-between">
-                <h3 className="text-lg font-semibold">本轮结果</h3>
-                {showSaveTask && (
-                  <button
-                    type="button"
-                    className={ghostButtonClass}
-                    onClick={async () => {
-                      await apiJson("/api/tasks", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ keyword, session_id: sessionId }),
-                      });
-                      setShowSaveTask(false);
-                      setMessages((prev) => [...prev, { role: "agent", content: `已将「${keyword}」沉淀为监测任务。` }]);
-                      await refreshOverview();
-                    }}
-                  >
-                    沉淀为监测任务
-                  </button>
-                )}
               </div>
-              <div className="mb-4 grid gap-3 md:grid-cols-2">
-                <div className="rounded-2xl border border-blue-100 bg-white p-4">
-                  <h4 className="mb-3 text-sm font-medium">重要程度分布</h4>
-                  <Bars counts={countBy(hotspots, "importance")} labels={IMPORTANCE_LABEL} />
-                </div>
-                <div className="rounded-2xl border border-blue-100 bg-white p-4">
-                  <h4 className="mb-3 text-sm font-medium">来源分布</h4>
-                  <Bars counts={countBy(hotspots, "source")} />
-                </div>
-              </div>
-              <div className="grid gap-3 md:grid-cols-2">
-                {hotspots.map((item, index) => (
-                  <div key={`${item.title}-${index}`} className="relative p-1">
-                    <Card>
-                      <Badge tone={item.importance || "medium"}>{IMPORTANCE_LABEL[item.importance] || item.importance}</Badge>
-                      <CardTitle>{cleanText(item.title)}</CardTitle>
-                      <CardDescription>{cleanText(item.summary || item.content || "")}</CardDescription>
-                      <p className="mt-3 text-xs text-slate-500">{item.source} · 相关性 {item.relevance ?? "-"}</p>
-                    </Card>
+              <div className="min-h-0 flex-1 overflow-auto p-2">
+                {(overview.sessions || []).map((item) => (
+                  <div key={item.id} className={`mb-2 flex items-start gap-2 rounded-xl border px-3 py-2 ${Number(item.id) === Number(sessionId) ? "border-blue-300 bg-blue-50" : "border-blue-50 bg-slate-50"}`}>
+                    <button type="button" className="min-w-0 flex-1 cursor-pointer text-left" onClick={() => openSession(item.id)}>
+                      <strong className="block truncate text-sm">#{item.id} {item.keyword || item.user_goal}</strong>
+                      <span className="text-xs text-slate-500">{SESSION_STATUS[item.status] || item.status} · {item.created_at}</span>
+                    </button>
+                    <button type="button" className="mt-0.5 cursor-pointer rounded-lg p-1 text-slate-400 hover:bg-white hover:text-red-600" onClick={() => deleteSession(item.id)} aria-label={`删除会话 ${item.id}`}>
+                      <Trash size={16} />
+                    </button>
                   </div>
                 ))}
+                {!ready && <p className="px-2 py-4 text-sm text-slate-500">正在加载会话…</p>}
+                {ready && !overview.sessions?.length && <p className="px-2 py-4 text-sm text-slate-500">还没有会话，点击新建开始检索。</p>}
               </div>
+            </aside>
+            <div className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-blue-100 bg-white">
+              <div ref={chatRef} className="min-h-0 flex-1 overflow-auto p-4">
+                <div className="flex flex-col gap-3">
+                  {messages.map((item, index) => (
+                    <div key={`${item.role}-${index}`} className={`max-w-[80%] rounded-2xl px-4 py-3 text-sm leading-6 ${item.role === "user" ? "ml-auto bg-blue-700 text-white" : "bg-slate-50 text-slate-800"} ${item.streaming ? "opacity-90" : ""}`}>
+                      {item.content || (item.streaming ? "正在回复…" : "")}
+                    </div>
+                  ))}
+                </div>
+                {!!hotspots.length && (
+                  <div className="mt-5">
+                    <div className="mb-3 flex items-center justify-between">
+                      <h3 className="text-lg font-semibold">本轮结果</h3>
+                      {showSaveTask && (
+                        <button
+                          type="button"
+                          className={ghostButtonClass}
+                          onClick={async () => {
+                            await apiJson("/api/tasks", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ keyword, session_id: sessionId }),
+                            });
+                            setShowSaveTask(false);
+                            setMessages((prev) => [...prev, { role: "agent", content: `已将「${keyword}」沉淀为监测任务。` }]);
+                            await refreshOverview();
+                          }}
+                        >
+                          沉淀为监测任务
+                        </button>
+                      )}
+                    </div>
+                    <div className="mb-4 grid gap-3 md:grid-cols-2">
+                      <div className="rounded-2xl border border-blue-100 bg-white p-4">
+                        <h4 className="mb-3 text-sm font-medium">重要程度分布</h4>
+                        <Bars counts={countBy(hotspots, "importance")} labels={IMPORTANCE_LABEL} />
+                      </div>
+                      <div className="rounded-2xl border border-blue-100 bg-white p-4">
+                        <h4 className="mb-3 text-sm font-medium">来源分布</h4>
+                        <Bars counts={countBy(hotspots, "source")} />
+                      </div>
+                    </div>
+                    <div className="grid gap-3 md:grid-cols-2">
+                      {hotspots.map((item, index) => (
+                        <div key={`${item.title}-${index}`} className="relative p-1">
+                          <Card>
+                            <Badge tone={item.importance || "medium"}>{IMPORTANCE_LABEL[item.importance] || item.importance}</Badge>
+                            <CardTitle>{cleanText(item.title)}</CardTitle>
+                            <CardDescription>{cleanText(item.summary || item.content || "")}</CardDescription>
+                            <p className="mt-3 text-xs text-slate-500">{item.source} · 相关性 {item.relevance ?? "-"}</p>
+                          </Card>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+              <form
+                className="flex shrink-0 gap-2 border-t border-blue-50 p-3"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const message = input.trim();
+                  if (!message) return;
+                  setInput("");
+                  runChat(message);
+                }}
+              >
+                <input className={`${inputClass} flex-1`} maxLength={200} placeholder="输入要检索的主题，例如 DeepSeek 最新动态" value={input} onChange={(event) => setInput(event.target.value)} />
+                <button className={buttonClass} disabled={running} type="submit">检索</button>
+              </form>
             </div>
-          )}
+          </div>
         </section>
       )}
 

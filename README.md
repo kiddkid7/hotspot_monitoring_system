@@ -33,10 +33,15 @@ cd ..
 4. 启动服务：
 
 ```powershell
+$env:PYTHONUNBUFFERED=1
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-浏览器访问 `http://127.0.0.1:8000/`。
+浏览器访问 `http://127.0.0.1:8000/`。对话检索、定时抓取和筛出的热点标题会打印在这个终端里，同时写入 `data/runtime.log`。如果服务是在后台启动的，可在终端执行：
+
+```powershell
+Get-Content -Path .\data\runtime.log -Wait -Tail 80 -Encoding utf8
+```
 
 演示账号：
 

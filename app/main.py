@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from . import auth, scheduler, store
 from .agent import run_session
+from .logutil import get_logger, setup_logging
 from .notify import send_email
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -32,9 +33,11 @@ AVATAR_EXTS = {".jpg": ".jpg", ".jpeg": ".jpg", ".png": ".png", ".webp": ".webp"
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    setup_logging()
     store.init_db()
     AVATAR_DIR.mkdir(parents=True, exist_ok=True)
     scheduler.start()
+    get_logger().info("服务已启动  http://127.0.0.1:8000/")
     yield
     scheduler.stop()
 
@@ -48,6 +51,18 @@ app.mount("/avatars", StaticFiles(directory=AVATAR_DIR), name="avatars")
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=500)
     session_id: int | None = None
+
+
+class SessionCreateRequest(BaseModel):
+    user_goal: str = Field(default="新会话", min_length=1, max_length=500)
+    keyword: str | None = Field(default=None, max_length=80)
+    user_id: int | None = None
+
+
+class SessionUpdateRequest(BaseModel):
+    user_goal: str | None = Field(default=None, max_length=500)
+    keyword: str | None = Field(default=None, max_length=80)
+    status: str | None = None
 
 
 class TaskRequest(BaseModel):
@@ -248,16 +263,76 @@ def overview(request: Request) -> dict:
     }
 
 
-@app.get("/api/sessions/{session_id}")
-def session_detail(session_id: int, request: Request) -> dict:
-    user = auth.require_user(request)
+def _apply_session_update(session_id: int, body: SessionUpdateRequest) -> dict:
+    fields = {}
+    if body.user_goal is not None:
+        goal = body.user_goal.strip()
+        if not goal:
+            raise HTTPException(status_code=400, detail="会话标题不能为空")
+        fields["user_goal"] = goal
+    if body.keyword is not None:
+        fields["keyword"] = body.keyword.strip() or None
+    if body.status is not None:
+        if body.status not in {"running", "done", "failed"}:
+            raise HTTPException(status_code=400, detail="会话状态无效")
+        fields["status"] = body.status
+    if fields:
+        store.update_session(session_id, **fields)
+    return {"session": store.get_session_detail(session_id)}
+
+
+def _require_session_access(session_id: int, user: dict) -> dict:
     detail = store.get_session_detail(session_id)
     if not detail:
         raise HTTPException(status_code=404, detail="会话不存在")
     owner_id = detail["session"].get("user_id")
     if user.get("role") != "admin" and owner_id != user["id"]:
-        raise HTTPException(status_code=403, detail="无权查看该会话")
+        raise HTTPException(status_code=403, detail="无权操作该会话")
     return detail
+
+
+@app.get("/api/sessions")
+def list_my_sessions(request: Request) -> dict:
+    user = auth.require_user(request)
+    if user.get("role") == "admin":
+        return {"sessions": store.list_sessions()}
+    return {"sessions": store.list_sessions(user["id"])}
+
+
+@app.post("/api/sessions")
+def create_my_session(body: SessionCreateRequest, request: Request) -> dict:
+    user = auth.require_user(request)
+    owner_id = user["id"]
+    if body.user_id and user.get("role") == "admin":
+        target = store.get_user(body.user_id)
+        if not target:
+            raise HTTPException(status_code=404, detail="用户不存在")
+        owner_id = body.user_id
+    session_id = store.create_session(body.user_goal.strip() or "新会话", owner_id, status="done")
+    if body.keyword:
+        store.update_session(session_id, keyword=body.keyword.strip())
+    return {"session": store.get_session_detail(session_id)}
+
+
+@app.get("/api/sessions/{session_id}")
+def session_detail(session_id: int, request: Request) -> dict:
+    user = auth.require_user(request)
+    return _require_session_access(session_id, user)
+
+
+@app.put("/api/sessions/{session_id}")
+def update_my_session(session_id: int, body: SessionUpdateRequest, request: Request) -> dict:
+    user = auth.require_user(request)
+    _require_session_access(session_id, user)
+    return _apply_session_update(session_id, body)
+
+
+@app.delete("/api/sessions/{session_id}")
+def delete_my_session(session_id: int, request: Request) -> dict:
+    user = auth.require_user(request)
+    _require_session_access(session_id, user)
+    store.delete_session(session_id)
+    return {"ok": True}
 
 
 @app.post("/api/tasks")
@@ -391,6 +466,18 @@ def admin_users(request: Request) -> dict:
     return {"users": store.list_users()}
 
 
+@app.get("/api/admin/users/{user_id}")
+def admin_user_detail(user_id: int, request: Request) -> dict:
+    auth.require_admin(request)
+    target = store.get_user(user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    public = auth.public_user(target)
+    public.update(store.public_user_settings(user_id))
+    public["session_count"] = len(store.list_sessions(user_id))
+    return {"user": public}
+
+
 @app.post("/api/admin/users")
 def admin_create_user(body: UserCreateRequest, request: Request) -> dict:
     auth.require_admin(request)
@@ -441,7 +528,58 @@ def admin_update_user(user_id: int, body: UserUpdateRequest, request: Request) -
     return {"user": public}
 
 
+@app.delete("/api/admin/users/{user_id}")
+def admin_delete_user(user_id: int, request: Request) -> dict:
+    current = auth.require_admin(request)
+    target = store.get_user(user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    if user_id == current["id"]:
+        raise HTTPException(status_code=400, detail="不能删除当前登录的管理员")
+    store.delete_user(user_id)
+    return {"ok": True}
+
+
 @app.get("/api/admin/sessions")
 def admin_sessions(request: Request, user_id: int | None = None) -> dict:
     auth.require_admin(request)
     return {"sessions": store.list_sessions(user_id)}
+
+
+@app.post("/api/admin/sessions")
+def admin_create_session(body: SessionCreateRequest, request: Request) -> dict:
+    auth.require_admin(request)
+    if not body.user_id:
+        raise HTTPException(status_code=400, detail="请选择会话所属用户")
+    target = store.get_user(body.user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    session_id = store.create_session(body.user_goal.strip() or "新会话", body.user_id, status="done")
+    if body.keyword:
+        store.update_session(session_id, keyword=body.keyword.strip())
+    return {"session": store.get_session_detail(session_id)}
+
+
+@app.get("/api/admin/sessions/{session_id}")
+def admin_session_detail(session_id: int, request: Request) -> dict:
+    auth.require_admin(request)
+    detail = store.get_session_detail(session_id)
+    if not detail:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return detail
+
+
+@app.put("/api/admin/sessions/{session_id}")
+def admin_update_session(session_id: int, body: SessionUpdateRequest, request: Request) -> dict:
+    auth.require_admin(request)
+    if not store.get_session_detail(session_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return _apply_session_update(session_id, body)
+
+
+@app.delete("/api/admin/sessions/{session_id}")
+def admin_delete_session(session_id: int, request: Request) -> dict:
+    auth.require_admin(request)
+    if not store.delete_session(session_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return {"ok": True}

@@ -5,10 +5,12 @@ import re
 from typing import Any, AsyncIterator, Callable, Awaitable
 
 from . import llm, store
+from .logutil import get_logger, log_items
 from .notify import notify_hotspots
 from .tools import analyze_hotspots, compose_briefing, expand_query, search_source
 
 Emit = Callable[[dict[str, Any]], Awaitable[None]]
+logger = get_logger()
 
 SOURCE_PLAN = ["sogou", "weibo", "bilibili", "bing", "hackernews"]
 KNOWN_TOPICS = [
@@ -132,8 +134,8 @@ def parse_intent(text: str, has_history: bool = False, has_hotspots: bool = Fals
         intent = "followup"
     elif is_chat or not keyword:
         intent = "chat"
-    elif has_history and not wants_search:
-        intent = "chat"
+    else:
+        intent = "discover"
 
     if intent in {"discover", "track"} and not keyword:
         keyword = "AI"
@@ -144,12 +146,12 @@ def build_chat_reply(text: str) -> str:
     raw = text.strip()
     lowered = raw.lower()
     if any(word in lowered for word in ["你好", "您好", "嗨", "hello", "hi", "在吗"]):
-        return "你好，我是热点监测智能体。你可以直接和我聊天，也可以让我检索某个主题的最新动态，比如 DeepSeek 或 Claude。"
+        return "你好。我是热点检索助手。直接说出主题即可，例如“帮我看看最近 DeepSeek 有没有重要动态”。"
     if any(word in raw for word in ["你是谁", "你能做什么", "你会什么", "介绍一下", "帮助", "怎么用"]):
-        return "我可以正常对话，也可以按你的问题去检索热点。检索时我会边查边回复，查完后给出本轮结果。主题简报仍由定时抓取生成。"
+        return "我主要按你给出的主题检索热点，并给出本轮结果。主题简报仍由定时抓取生成。直接说出要查的主题即可。"
     if any(word in raw for word in ["谢谢", "感谢"]):
-        return "不客气。还想继续看哪个主题，直接问我就行。"
-    return "我在。你可以继续问我问题；如果要查热点，直接说主题就行，例如“帮我看看最近 DeepSeek 有没有重要动态”。"
+        return "不客气。还想继续查哪个主题，直接说就行。"
+    return "请直接说出要检索的主题，例如“帮我看看最近 DeepSeek 有没有重要动态”。"
 
 
 def build_followup_reply(text: str, keyword: str, items: list[dict[str, Any]]) -> str:
@@ -201,6 +203,8 @@ class HotspotAgent:
     ) -> None:
         self.step_no += 1
         store.add_step(session_id, self.step_no, kind, title, detail, payload)
+        extra = f"  {detail}" if detail else ""
+        logger.info("[智能体] #%s %s  %s%s", self.step_no, kind, title, extra)
         await asyncio.sleep(0.12)
 
     async def _stream_text(self, emit: Emit, text: str) -> None:
@@ -234,10 +238,12 @@ class HotspotAgent:
         history = store.list_messages(session_id)
         text = ""
         try:
+            logger.info("[智能体] 调用大模型生成回复  session=%s", session_id)
             async for delta in llm.stream_chat(llm.build_messages(history, extra_system)):
                 text += delta
                 await emit({"type": "delta", "text": delta})
-        except llm.LlmError:
+        except llm.LlmError as exc:
+            logger.info("[智能体] 大模型不可用，改用本地回复：%s", exc)
             text = fallback
             await self._stream_text(emit, text)
         if not text.strip():
@@ -245,6 +251,7 @@ class HotspotAgent:
             await self._stream_text(emit, text)
         store.save_message(session_id, "assistant", text)
         store.update_session(session_id, status="done")
+        logger.info("[智能体] 完成  session=%s  回复长度=%s", session_id, len(text))
         payload = {"type": "done", "session_id": session_id, "reply": text}
         if extra:
             payload.update(extra)
@@ -258,12 +265,14 @@ class HotspotAgent:
         intent = parsed["intent"]
         previous_keyword = (detail.get("session") or {}).get("keyword") or ""
         keyword = parsed["keyword"] if intent in {"discover", "track"} else previous_keyword
+        logger.info("[智能体] 开始  session=%s  输入=%s", session_id, user_goal)
+        logger.info("[智能体] 意图=%s  主题=%s", intent, keyword or "未指定")
         store.save_message(session_id, "user", user_goal)
         next_intent = intent if intent not in {"chat", "followup"} else ((detail.get("session") or {}).get("intent") or intent)
         store.update_session(session_id, intent=next_intent, keyword=keyword or None)
 
         if intent == "chat":
-            await emit({"type": "status", "text": "正在回复…"})
+            await emit({"type": "status", "text": "正在确认检索主题…"})
             await self._finish_llm_reply(
                 emit,
                 session_id,
@@ -317,6 +326,7 @@ class HotspotAgent:
             if result.get("ok"):
                 used_sources.append(source)
                 collected.extend(result.get("items") or [])
+                log_items(f"[检索] {source}", result.get("items") or [])
                 await self._emit_step(
                     session_id,
                     "observation",
@@ -326,6 +336,7 @@ class HotspotAgent:
                 )
             else:
                 failed_sources.append(source)
+                logger.info("[检索] %s 失败：%s", source, result.get("error") or "未知错误")
                 await self._emit_step(session_id, "observation", f"{source} 调用失败", result.get("error", "未知错误"), result)
 
         await emit({"type": "status", "text": "正在筛选有效热点…"})
@@ -351,12 +362,14 @@ class HotspotAgent:
                     if source not in used_sources:
                         used_sources.append(source)
                     collected.extend(result.get("items") or [])
+                    log_items(f"[补搜] {source}", result.get("items") or [])
             uniq = {}
             for item in collected:
                 uniq[item.get("url") or item.get("title")] = item
             collected = list(uniq.values())
             analysis = analyze_hotspots(keyword, collected)
 
+        log_items(f"[筛选] {keyword}", analysis["items"])
         store.clear_session_hotspots(session_id)
         store.save_hotspots(session_id, analysis["items"], topic=keyword)
         session = store.get_session_detail(session_id)
@@ -414,6 +427,7 @@ async def run_session(session_id: int, user_goal: str) -> AsyncIterator[dict[str
         try:
             await agent.run(session_id, user_goal, emit)
         except Exception as exc:  # noqa: BLE001
+            logger.info("[智能体] 失败  session=%s  错误=%s", session_id, exc)
             store.update_session(session_id, status="failed")
             await queue.put({"type": "error", "message": str(exc)})
         finally:

@@ -14,6 +14,7 @@ export function Shell({
   footer,
   children,
   admin = false,
+  fill = false,
 }) {
   const [open, setOpen] = useState(false);
 
@@ -58,7 +59,7 @@ export function Shell({
           <div className="shrink-0">{footer}</div>
         </SidebarBody>
       </Sidebar>
-      <main className="flex min-h-0 flex-1 flex-col overflow-auto p-4 md:p-6">{children}</main>
+      <main className={cn("flex min-h-0 flex-1 flex-col p-4 md:p-6", fill ? "overflow-hidden" : "overflow-auto")}>{children}</main>
     </div>
   );
 }

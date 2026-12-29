@@ -527,7 +527,7 @@ def _migrate_sqlite_if_needed() -> None:
         sqlite_conn.close()
 
 
-def create_session(user_goal: str, user_id: int | None = None) -> int:
+def create_session(user_goal: str, user_id: int | None = None, status: str = "running") -> int:
     if not user_id:
         raise ValueError("创建会话需要用户编号")
     now = _now()
@@ -536,7 +536,7 @@ def create_session(user_goal: str, user_id: int | None = None) -> int:
         INSERT INTO sessions (user_id, user_goal, status, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?)
         """,
-        (user_id, user_goal[:500], "running", now, now),
+        (user_id, user_goal[:500], status, now, now),
     )
 
 
@@ -689,16 +689,14 @@ def write_memory(mem_type: str, content: str, user_id: int | None = None) -> Non
 
 
 def list_sessions(user_id: int | None = None) -> list[dict[str, Any]]:
+    sql = """
+        SELECT s.*, u.username, u.display_name
+        FROM sessions s
+        LEFT JOIN users u ON u.id = s.user_id
+    """
     if user_id is None:
-        return query(
-            """
-            SELECT s.*, u.username, u.display_name
-            FROM sessions s
-            LEFT JOIN users u ON u.id = s.user_id
-            ORDER BY s.id DESC LIMIT 80
-            """
-        )
-    return query("SELECT * FROM sessions WHERE user_id = ? ORDER BY id DESC LIMIT 30", (user_id,))
+        return query(sql + " ORDER BY s.id DESC LIMIT 200")
+    return query(sql + " WHERE s.user_id = ? ORDER BY s.id DESC LIMIT 100", (user_id,))
 
 
 def get_session_detail(session_id: int) -> dict[str, Any] | None:
@@ -728,6 +726,20 @@ def get_session_detail(session_id: int) -> dict[str, Any] | None:
         "hotspots": hotspots,
         "messages": messages,
     }
+
+
+def delete_session(session_id: int) -> bool:
+    rows = query("SELECT id FROM sessions WHERE id = ?", (session_id,))
+    if not rows:
+        return False
+    execute("UPDATE tasks SET source_session_id = NULL WHERE source_session_id = ?", (session_id,))
+    execute("DELETE FROM notifications WHERE session_id = ?", (session_id,))
+    execute("DELETE FROM reports WHERE session_id = ?", (session_id,))
+    execute("DELETE FROM hotspots WHERE session_id = ?", (session_id,))
+    execute("DELETE FROM steps WHERE session_id = ?", (session_id,))
+    execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+    execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+    return True
 
 
 def list_tasks(user_id: int | None = None) -> list[dict[str, Any]]:
@@ -1141,6 +1153,26 @@ def create_user(username: str, password_hash: str, display_name: str, role: str 
     )
     _replace_topics(user_id, DEFAULT_USER_SETTINGS["schedule_keywords"])
     return get_user(user_id) or {}
+
+
+def delete_user(user_id: int) -> bool:
+    target = get_user(user_id)
+    if not target:
+        return False
+    sessions = query("SELECT id FROM sessions WHERE user_id = ?", (user_id,))
+    for row in sessions:
+        delete_session(int(row["id"]))
+    execute("DELETE FROM tasks WHERE user_id = ?", (user_id,))
+    execute("DELETE FROM hotspots WHERE user_id = ?", (user_id,))
+    execute("DELETE FROM reports WHERE user_id = ?", (user_id,))
+    execute("DELETE FROM notifications WHERE user_id = ?", (user_id,))
+    execute("DELETE FROM memories WHERE user_id = ?", (user_id,))
+    execute("DELETE FROM user_topics WHERE user_id = ?", (user_id,))
+    execute("DELETE FROM user_emails WHERE user_id = ?", (user_id,))
+    execute("DELETE FROM auth_tokens WHERE user_id = ?", (user_id,))
+    execute("DELETE FROM crawl_jobs WHERE user_id = ?", (user_id,))
+    execute("DELETE FROM users WHERE id = ?", (user_id,))
+    return True
 
 
 def update_user(user_id: int, **fields: Any) -> dict[str, Any] | None:

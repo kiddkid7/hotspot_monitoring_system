@@ -5,6 +5,7 @@ export const CHANNEL_LABEL = { inbox: "站内通知", email: "邮件通知" };
 export const TRIGGER_LABEL = { schedule: "定时执行", manual: "手动执行" };
 export const JOB_STATUS = { running: "执行中", done: "已完成", failed: "失败" };
 export const SESSION_STATUS = { running: "进行中", done: "已完成", failed: "失败" };
+export const SESSION_INTENT = { chat: "闲聊", discover: "检索", track: "跟踪", followup: "追问", schedule: "定时抓取" };
 export const TASK_STATUS = { active: "跟踪中", paused: "已暂停", done: "已完成" };
 export const USER_STATUS = { active: "启用", disabled: "停用" };
 

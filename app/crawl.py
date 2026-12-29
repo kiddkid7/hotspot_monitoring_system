@@ -4,8 +4,11 @@ from typing import Any
 
 from . import store
 from .agent import SOURCE_PLAN
+from .logutil import get_logger, log_items
 from .notify import notify_hotspots
 from .tools import analyze_hotspots, expand_query, generate_report, search_source
+
+logger = get_logger()
 
 DEFAULT_KEYWORDS = ["AI", "大模型", "DeepSeek", "Claude", "智能体"]
 
@@ -30,14 +33,20 @@ def _merge_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 async def crawl_keyword(keyword: str) -> dict[str, Any]:
     queries = expand_query(keyword)["queries"]
+    logger.info("[抓取] 主题=%s  检索词=%s", keyword, "、".join(queries[:4]))
     collected: list[dict[str, Any]] = []
     used_sources: list[str] = []
     for source in SOURCE_PLAN:
         result = await search_source(source, queries, fail=False)
         if result.get("ok"):
             used_sources.append(source)
-            collected.extend(result.get("items") or [])
+            items = result.get("items") or []
+            collected.extend(items)
+            log_items(f"[抓取] {keyword} / {source}", items)
+        else:
+            logger.info("[抓取] %s / %s 失败：%s", keyword, source, result.get("error") or "未知错误")
     analysis = analyze_hotspots(keyword, _merge_items(collected))
+    log_items(f"[抓取] {keyword} 筛选后", analysis["items"])
     return {
         "keyword": keyword,
         "used_sources": used_sources,
@@ -50,6 +59,12 @@ async def run_user_crawl(user: dict[str, Any], trigger_type: str = "schedule") -
     settings = store.get_user_settings(user_id)
     keywords = parse_keywords(settings.get("schedule_keywords"))
     job = store.create_crawl_job(trigger_type, ",".join(keywords), user_id)
+    logger.info(
+        "[抓取] 开始  user=%s  trigger=%s  主题=%s",
+        user.get("username") or user_id,
+        trigger_type,
+        "、".join(keywords),
+    )
     session_ids: list[int] = []
 
     try:
@@ -100,6 +115,7 @@ async def run_user_crawl(user: dict[str, Any], trigger_type: str = "schedule") -
         if notifications:
             message += f"，生成 {len(notifications)} 条主题通知"
         finished = store.finish_crawl_job(job["id"], "done", len(all_items), message)
+        logger.info("[抓取] 完成  %s", message)
         return {
             "ok": True,
             "job": finished,
@@ -114,6 +130,7 @@ async def run_user_crawl(user: dict[str, Any], trigger_type: str = "schedule") -
         for session_id in session_ids:
             store.update_session(session_id, status="failed")
         finished = store.finish_crawl_job(job["id"], "failed", 0, str(exc))
+        logger.info("[抓取] 失败  user=%s  错误=%s", user_id, exc)
         return {"ok": False, "job": finished, "user_id": user_id, "message": str(exc)}
 
 

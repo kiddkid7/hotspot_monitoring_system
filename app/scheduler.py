@@ -5,6 +5,9 @@ from datetime import datetime, timedelta
 
 from . import store
 from .crawl import run_scheduled_crawl
+from .logutil import get_logger
+
+logger = get_logger()
 
 _task: asyncio.Task | None = None
 _lock = asyncio.Lock()
@@ -45,7 +48,9 @@ async def run_once(trigger_type: str = "manual") -> dict:
             return {"ok": False, "message": "已有抓取任务正在执行"}
         _running = True
     try:
+        logger.info("[调度] 开始执行抓取  trigger=%s", trigger_type)
         result = await run_scheduled_crawl(trigger_type)
+        logger.info("[调度] 抓取结束  %s", result.get("message") or "")
         settings = store.get_settings()
         if str(settings.get("schedule_enabled", "false")).lower() == "true":
             refresh_next_run(settings)
@@ -65,8 +70,8 @@ async def _loop() -> None:
                     refresh_next_run(settings)
                 elif datetime.now() >= next_run and not _running:
                     await run_once("schedule")
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.info("[调度] 循环异常：%s", exc)
         await asyncio.sleep(15)
 
 

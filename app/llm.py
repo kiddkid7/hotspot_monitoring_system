@@ -8,16 +8,18 @@ from typing import Any, AsyncIterator
 import httpx
 
 from . import store
+from .logutil import get_logger
+
+logger = get_logger()
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = "deepseek/deepseek-chat"
 OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
 SYSTEM_PROMPT = (
-    "你是热点监测系统里的对话助手。请用自然、简洁的中文直接回答，像平时聊天一样。"
-    "不要使用固定套话，不要每次都自我介绍，也不要反复推销功能。"
-    "用户闲聊时就正常回应；如果对方想查某个主题的最新动态，可以提示他直接说出主题。"
-    "不要编造热点检索结果。"
+    "你是热点监测系统里的检索助手。请用自然、简洁的中文回答。"
+    "主要任务是根据用户给出的主题检索并说明热点，不要编造检索结果。"
+    "用户只是打招呼时，简短回应并提示可以直接说出要查的主题。"
 )
 
 
@@ -89,16 +91,20 @@ def _ollama_model() -> str:
 def build_messages(history: list[dict[str, Any]], extra_system: str = "") -> list[dict[str, str]]:
     system = SYSTEM_PROMPT if not extra_system else f"{SYSTEM_PROMPT}\n{extra_system}"
     messages = [{"role": "system", "content": system}]
-    for item in history[-12:]:
-        role = item.get("role")
-        content = (item.get("content") or "").strip()
-        if role in {"user", "assistant"} and content:
-            messages.append({"role": role, "content": content})
+    current = ""
+    for item in reversed(history):
+        if item.get("role") == "user":
+            current = (item.get("content") or "").strip()
+            if current:
+                break
+    if current:
+        messages.append({"role": "user", "content": current})
     return messages
 
 
 async def stream_chat(messages: list[dict[str, str]]) -> AsyncIterator[str]:
     config = resolve_config()
+    logger.info("[大模型] provider=%s  model=%s", config["provider"], config["model"])
     headers = {
         "Authorization": f"Bearer {config['api_key']}",
         "Content-Type": "application/json",

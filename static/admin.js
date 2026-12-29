@@ -2,7 +2,15 @@ const state = {
   scheduleInterval: 30,
   scheduleDirty: false,
   selectedUserId: "",
+  selectedIntent: "",
+  selectedStatus: "",
+  selectedKeyword: "",
   selectedSessionId: null,
+  sessions: [],
+  users: [],
+  userQuery: "",
+  userDialogMode: "create",
+  editingUserId: null,
 };
 
 const TRIGGER_LABEL = { schedule: "定时执行", manual: "手动执行" };
@@ -11,6 +19,8 @@ const STATUS_LABEL = { unread: "未读", read: "已读", sent: "已发送", skip
 const CHANNEL_LABEL = { inbox: "站内通知", email: "邮件通知" };
 const ROLE_LABEL = { admin: "管理员", user: "普通用户" };
 const USER_STATUS = { active: "启用", disabled: "停用" };
+const SESSION_STATUS = { running: "进行中", done: "已完成", failed: "失败" };
+const SESSION_INTENT = { chat: "闲聊", discover: "检索", track: "跟踪", followup: "追问", schedule: "定时抓取" };
 
 const $ = (id) => document.getElementById(id);
 
@@ -159,57 +169,161 @@ function renderNoticeTable(notifications) {
     : `<div class="row meta">还没有通知记录。</div>`;
 }
 
-function renderUsers(users) {
-  $("userTable").innerHTML = users.length
-    ? users
-        .map((user) => {
-          const statusClass = user.status === "active" ? "ok" : "warn";
-          return `
-            <div class="row user-row" data-id="${user.id}">
-              <div>
-                <strong>${escapeHtml(user.display_name || user.username)}</strong>
-                <div class="meta">${escapeHtml(user.username)} · ${escapeHtml(ROLE_LABEL[user.role] || user.role)} · 会话 ${user.session_count || 0} 条</div>
-                <div class="meta">主题：${escapeHtml(user.schedule_keywords || "未配置")} · 邮箱：${escapeHtml(user.notify_email || "未填写")}</div>
-              </div>
-              <div class="user-actions">
-                <span class="badge ${statusClass}">${escapeHtml(USER_STATUS[user.status] || user.status)}</span>
-                <button type="button" class="ghost toggle-user" data-id="${user.id}" data-status="${user.status === "active" ? "disabled" : "active"}">
-                  ${user.status === "active" ? "停用" : "启用"}
-                </button>
-              </div>
-            </div>`;
-        })
-        .join("")
-    : `<div class="row meta">还没有用户。</div>`;
+function filteredUsers(users) {
+  const query = state.userQuery.trim().toLowerCase();
+  if (!query) return users;
+  return users.filter((user) => {
+    const text = `${user.username} ${user.display_name || ""} ${user.role} ${user.status} ${ROLE_LABEL[user.role] || ""} ${USER_STATUS[user.status] || ""}`.toLowerCase();
+    return text.includes(query);
+  });
 }
 
-function fillSessionFilter(users) {
-  const current = state.selectedUserId;
-  $("sessionUserFilter").innerHTML =
-    `<option value="">全部用户</option>` +
-    users.map((user) => `<option value="${user.id}">${escapeHtml(user.display_name || user.username)}</option>`).join("");
-  $("sessionUserFilter").value = current;
+function openUserDialog(mode, user) {
+  state.userDialogMode = mode;
+  state.editingUserId = user?.id || null;
+  $("userDialogTitle").textContent = mode === "create" ? "新增用户" : "编辑用户";
+  $("saveUserDialogBtn").textContent = mode === "create" ? "创建" : "保存";
+  $("userCreateFields").classList.toggle("hidden", mode !== "create");
+  $("userEditFields").classList.toggle("hidden", mode !== "edit");
+  $("userDialogHint").textContent = "";
+  if (mode === "create") {
+    $("newUsername").value = "";
+    $("newDisplayName").value = "";
+    $("newPassword").value = "";
+    $("newRole").value = "user";
+  } else if (user) {
+    $("editUsername").value = user.username || "";
+    $("editDisplayName").value = user.display_name || "";
+    $("editRole").value = user.role || "user";
+    $("editStatus").value = user.status || "active";
+    $("editPassword").value = "";
+  }
+  $("userDialog").classList.remove("hidden");
+}
+
+function closeUserDialog() {
+  $("userDialog").classList.add("hidden");
+}
+
+function renderUsers(users) {
+  state.users = users;
+  const visible = filteredUsers(users);
+  $("userTable").innerHTML = visible.length
+    ? `
+      <table class="admin-table">
+        <thead>
+          <tr>
+            <th>编号</th>
+            <th>用户名</th>
+            <th>显示名</th>
+            <th>角色</th>
+            <th>状态</th>
+            <th>会话数</th>
+            <th>创建时间</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${visible
+            .map((user) => `
+              <tr>
+                <td>${user.id}</td>
+                <td>${escapeHtml(user.username)}</td>
+                <td>${escapeHtml(user.display_name || user.username)}</td>
+                <td>${escapeHtml(ROLE_LABEL[user.role] || user.role)}</td>
+                <td>${escapeHtml(USER_STATUS[user.status] || user.status)}</td>
+                <td>${user.session_count || 0}</td>
+                <td>${escapeHtml(user.created_at || "-")}</td>
+                <td>
+                  <div class="row-actions">
+                    <button type="button" class="ghost edit-user" data-id="${user.id}">编辑</button>
+                    <button type="button" class="ghost delete-user" data-id="${user.id}" data-username="${escapeHtml(user.username)}">删除</button>
+                  </div>
+                </td>
+              </tr>`)
+            .join("")}
+        </tbody>
+      </table>`
+    : `<div class="row meta">没有匹配的用户。</div>`;
+}
+
+function fillSessionFilter(users, sessions) {
+  const options = users.map((user) => `<option value="${user.id}">${escapeHtml(user.display_name || user.username)}</option>`).join("");
+  $("sessionUserFilter").innerHTML = `<option value="">全部用户</option>` + options;
+  $("sessionUserFilter").value = state.selectedUserId;
+  $("sessionIntentFilter").value = state.selectedIntent;
+  $("sessionStatusFilter").value = state.selectedStatus;
+  const keywords = [...new Set((sessions || []).map((item) => item.keyword).filter(Boolean))].sort();
+  $("sessionKeywordFilter").innerHTML = `<option value="">全部主题</option>` + keywords.map((keyword) => `<option value="${escapeHtml(keyword)}">${escapeHtml(keyword)}</option>`).join("");
+  $("sessionKeywordFilter").value = state.selectedKeyword;
+}
+
+function filteredSessions(sessions) {
+  return sessions.filter((item) => {
+    if (state.selectedUserId && String(item.user_id) !== String(state.selectedUserId)) return false;
+    if (state.selectedIntent && String(item.intent || "") !== state.selectedIntent) return false;
+    if (state.selectedStatus && item.status !== state.selectedStatus) return false;
+    if (state.selectedKeyword && (item.keyword || "") !== state.selectedKeyword) return false;
+    return true;
+  });
+}
+
+function openSessionDialog() {
+  $("sessionDialog").classList.remove("hidden");
+}
+
+function closeSessionDialog() {
+  $("sessionDialog").classList.add("hidden");
+  state.selectedSessionId = null;
+  renderAdminSessionDetail(null);
 }
 
 function renderAdminSessions(sessions) {
   $("adminSessionList").innerHTML = sessions.length
-    ? sessions
-        .map((item) => {
-          const owner = item.display_name || item.username || "未分配用户";
-          const active = Number(item.id) === Number(state.selectedSessionId) ? "active" : "";
-          return `
-            <button type="button" class="row session-admin-item ${active}" data-id="${item.id}">
-              <strong>#${item.id} ${escapeHtml(item.keyword || item.user_goal)}</strong>
-              <div class="meta">${escapeHtml(owner)} · ${escapeHtml(item.status)} · ${escapeHtml(item.created_at)}</div>
-            </button>`;
-        })
-        .join("")
-    : `<div class="row meta">还没有会话。</div>`;
+    ? `
+      <table class="admin-table">
+        <thead>
+          <tr>
+            <th>编号</th>
+            <th>所属用户</th>
+            <th>标题</th>
+            <th>类型</th>
+            <th>主题</th>
+            <th>状态</th>
+            <th>创建时间</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${sessions
+            .map((item) => {
+              const owner = item.display_name || item.username || "未分配用户";
+              return `
+                <tr class="session-admin-item" data-id="${item.id}">
+                  <td>${item.id}</td>
+                  <td>${escapeHtml(owner)}</td>
+                  <td>${escapeHtml(item.user_goal || "")}</td>
+                  <td>${escapeHtml(SESSION_INTENT[item.intent] || item.intent || "-")}</td>
+                  <td>${escapeHtml(item.keyword || "-")}</td>
+                  <td>${escapeHtml(SESSION_STATUS[item.status] || item.status || "")}</td>
+                  <td>${escapeHtml(item.created_at || "-")}</td>
+                  <td>
+                    <div class="row-actions">
+                      <button type="button" class="ghost view-session" data-id="${item.id}">查看</button>
+                      <button type="button" class="ghost delete-session" data-id="${item.id}">删除</button>
+                    </div>
+                  </td>
+                </tr>`;
+            })
+            .join("")}
+        </tbody>
+      </table>`
+    : `<div class="row meta">没有匹配的会话。</div>`;
 }
 
 function renderAdminSessionDetail(detail) {
   if (!detail) {
-    $("adminSessionDetail").innerHTML = `<div class="empty">选择左侧会话后，可查看该用户的热点结果。</div>`;
+    $("adminSessionDetail").innerHTML = "";
     return;
   }
   const session = detail.session || {};
@@ -220,7 +334,7 @@ function renderAdminSessionDetail(detail) {
     <article class="paper">
       <p class="paper-kicker">${escapeHtml(session.display_name || session.username || "用户会话")}</p>
       <h3>#${session.id} ${escapeHtml(session.keyword || session.user_goal || "会话")}</h3>
-      <p class="paper-byline">${escapeHtml(session.created_at || "")} · ${escapeHtml(session.status || "")} · ${hotspots.length} 条热点</p>
+      <p class="paper-byline">${escapeHtml(session.created_at || "")} · ${escapeHtml(SESSION_INTENT[session.intent] || session.intent || "未分类")} · ${escapeHtml(SESSION_STATUS[session.status] || session.status || "")} · ${hotspots.length} 条热点</p>
       <section class="paper-summary">
         <h4>用户目标</h4>
         <p>${escapeHtml(session.user_goal || "")}</p>
@@ -261,16 +375,12 @@ async function refreshAdmin() {
   renderSchedule(data.schedule || {}, { syncForm: !state.scheduleDirty });
   renderNoticeTable(data.notifications || []);
   renderUsers(data.users || []);
-  fillSessionFilter(data.users || []);
-  const sessions = state.selectedUserId
-    ? (data.sessions || []).filter((item) => String(item.user_id) === String(state.selectedUserId))
-    : data.sessions || [];
-  renderAdminSessions(sessions);
-  if (state.selectedSessionId) {
-    const detail = await apiFetch(`/api/sessions/${state.selectedSessionId}`).then((r) => r.json());
+  state.sessions = data.sessions || [];
+  fillSessionFilter(data.users || [], state.sessions);
+  renderAdminSessions(filteredSessions(state.sessions));
+  if (state.selectedSessionId && !$("sessionDialog").classList.contains("hidden")) {
+    const detail = await apiFetch(`/api/admin/sessions/${state.selectedSessionId}`).then((r) => r.json());
     renderAdminSessionDetail(detail);
-  } else {
-    renderAdminSessionDetail(null);
   }
 }
 
@@ -354,52 +464,99 @@ $("runScheduleBtn").addEventListener("click", async () => {
   }
 });
 
-$("userCreateForm").addEventListener("submit", async (event) => {
+$("openCreateUserBtn").addEventListener("click", () => openUserDialog("create"));
+$("closeUserDialogBtn").addEventListener("click", closeUserDialog);
+$("userDialog").addEventListener("click", (event) => {
+  if (event.target === $("userDialog")) closeUserDialog();
+});
+$("userSearchForm").addEventListener("submit", (event) => {
   event.preventDefault();
-  const response = await apiFetch("/api/admin/users", {
-    method: "POST",
+  state.userQuery = $("userQuery").value;
+  renderUsers(state.users);
+});
+
+$("userDialogForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const creating = state.userDialogMode === "create";
+  const response = await apiFetch(creating ? "/api/admin/users" : `/api/admin/users/${state.editingUserId}`, {
+    method: creating ? "POST" : "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      username: $("newUsername").value.trim(),
-      display_name: $("newDisplayName").value.trim(),
-      password: $("newPassword").value,
-      role: $("newRole").value,
-    }),
+    body: JSON.stringify(
+      creating
+        ? {
+            username: $("newUsername").value.trim(),
+            display_name: $("newDisplayName").value.trim(),
+            password: $("newPassword").value,
+            role: $("newRole").value,
+          }
+        : {
+            display_name: $("editDisplayName").value.trim(),
+            role: $("editRole").value,
+            status: $("editStatus").value,
+            ...($("editPassword").value ? { password: $("editPassword").value } : {}),
+          },
+    ),
   });
   const data = await response.json();
   if (!response.ok) {
-    $("userHint").textContent = data.detail || "新增失败";
+    $("userDialogHint").textContent = data.detail || (creating ? "新增失败" : "保存失败");
     return;
   }
-  $("userCreateForm").reset();
-  $("userHint").textContent = "用户已创建。";
+  closeUserDialog();
+  $("userHint").textContent = creating ? "用户已创建。" : "用户已更新。";
   await refreshAdmin();
 });
 
 $("userTable").addEventListener("click", async (event) => {
-  const btn = event.target.closest(".toggle-user");
+  const editBtn = event.target.closest(".edit-user");
+  if (editBtn) {
+    const user = state.users.find((item) => String(item.id) === String(editBtn.dataset.id));
+    if (user) openUserDialog("edit", user);
+    return;
+  }
+  const btn = event.target.closest(".delete-user");
   if (!btn) return;
-  const response = await apiFetch(`/api/admin/users/${btn.dataset.id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status: btn.dataset.status }),
-  });
+  if (!window.confirm(`确定删除用户 ${btn.dataset.username} 吗？其会话和相关数据会一并删除。`)) return;
+  const response = await apiFetch(`/api/admin/users/${btn.dataset.id}`, { method: "DELETE" });
   const data = await response.json();
-  $("userHint").textContent = response.ok ? "用户状态已更新。" : data.detail || "更新失败";
+  $("userHint").textContent = response.ok ? "用户已删除。" : data.detail || "删除失败";
   await refreshAdmin();
 });
 
-$("sessionUserFilter").addEventListener("change", async () => {
+$("sessionQueryForm").addEventListener("submit", (event) => {
+  event.preventDefault();
   state.selectedUserId = $("sessionUserFilter").value;
+  state.selectedIntent = $("sessionIntentFilter").value;
+  state.selectedStatus = $("sessionStatusFilter").value;
+  state.selectedKeyword = $("sessionKeywordFilter").value;
   state.selectedSessionId = null;
-  await refreshAdmin();
+  closeSessionDialog();
+  renderAdminSessions(filteredSessions(state.sessions));
+});
+
+$("closeSessionDialogBtn").addEventListener("click", closeSessionDialog);
+$("sessionDialog").addEventListener("click", (event) => {
+  if (event.target === $("sessionDialog")) closeSessionDialog();
 });
 
 $("adminSessionList").addEventListener("click", async (event) => {
-  const btn = event.target.closest(".session-admin-item");
-  if (!btn) return;
-  state.selectedSessionId = Number(btn.dataset.id);
-  await refreshAdmin();
+  const viewBtn = event.target.closest(".view-session");
+  if (viewBtn) {
+    state.selectedSessionId = Number(viewBtn.dataset.id);
+    const detail = await apiFetch(`/api/admin/sessions/${state.selectedSessionId}`).then((r) => r.json());
+    renderAdminSessionDetail(detail);
+    openSessionDialog();
+    return;
+  }
+  const deleteBtn = event.target.closest(".delete-session");
+  if (deleteBtn) {
+    if (!window.confirm("确定删除这条会话吗？")) return;
+    const response = await apiFetch(`/api/admin/sessions/${deleteBtn.dataset.id}`, { method: "DELETE" });
+    const data = await response.json();
+    $("sessionHint").textContent = response.ok ? "会话已删除。" : data.detail || "删除失败";
+    if (Number(state.selectedSessionId) === Number(deleteBtn.dataset.id)) closeSessionDialog();
+    await refreshAdmin();
+  }
 });
 
 function closeUserMenu() {
