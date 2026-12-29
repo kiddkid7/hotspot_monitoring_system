@@ -3,8 +3,6 @@ import {
   Bell,
   ChartBar,
   Clock,
-  Envelope,
-  ListBullets,
   SignOut,
   Users,
   ChatCircle,
@@ -15,6 +13,7 @@ import { Field, PageHead, Shell, StatCard, buttonClass, ghostButtonClass, inputC
 import { apiJson } from "@/lib/api";
 import {
   CHANNEL_LABEL,
+  IMPORTANCE_LABEL,
   JOB_STATUS,
   ROLE_LABEL,
   SESSION_INTENT,
@@ -35,17 +34,22 @@ const INTERVALS = [
 
 export default function AdminApp() {
   const [view, setView] = useState("overview");
+  const [taskTab, setTaskTab] = useState("schedule");
   const [user, setUser] = useState(null);
   const [ready, setReady] = useState(false);
-  const [data, setData] = useState({ users: [], sessions: [], notifications: [], settings: {}, schedule: {} });
+  const [data, setData] = useState({ users: [], sessions: [], notifications: [], schedule: {} });
   const [menuOpen, setMenuOpen] = useState(false);
-  const [scheduleInterval, setScheduleInterval] = useState(30);
+  const [scheduleHours, setScheduleHours] = useState(0);
+  const [scheduleMinutes, setScheduleMinutes] = useState(30);
+  const scheduleInterval = (Number(scheduleHours) || 0) * 60 + (Number(scheduleMinutes) || 0);
+  const [scheduleMode, setScheduleMode] = useState("interval");
+  const [scheduleDailyTime, setScheduleDailyTime] = useState("09:00");
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
+  const [scheduleSaving, setScheduleSaving] = useState(false);
   const [scheduleDirty, setScheduleDirty] = useState(false);
   const [scheduleHint, setScheduleHint] = useState("");
-  const [settings, setSettings] = useState({});
-  const [settingsHint, setSettingsHint] = useState("");
   const [userHint, setUserHint] = useState("");
+  const [emailToggleUserId, setEmailToggleUserId] = useState(null);
   const [newUser, setNewUser] = useState({ username: "", display_name: "", password: "", role: "user" });
   const [editUser, setEditUser] = useState({ id: null, username: "", display_name: "", role: "user", status: "active", password: "" });
   const [userDialog, setUserDialog] = useState(null);
@@ -56,6 +60,7 @@ export default function AdminApp() {
   const [sessionHint, setSessionHint] = useState("");
   const [sessionQuery, setSessionQuery] = useState({ user_id: "", intent: "", status: "", keyword: "" });
   const [appliedSessionQuery, setAppliedSessionQuery] = useState({ user_id: "", intent: "", status: "", keyword: "" });
+  const [noticeQuery, setNoticeQuery] = useState({ user_id: "", channel: "", status: "", from: "", to: "", keyword: "" });
   const [sessionDialog, setSessionDialog] = useState(false);
   const [selectedUserIds, setSelectedUserIds] = useState([]);
   const [selectedSessionIds, setSelectedSessionIds] = useState([]);
@@ -64,10 +69,13 @@ export default function AdminApp() {
     const next = await apiJson("/api/admin/overview");
     setData(next);
     if (syncForm && !scheduleDirty) {
-      setScheduleInterval(Number(next.schedule?.interval_minutes || 30));
+      const interval = Number(next.schedule?.interval_minutes || 30);
+      setScheduleHours(Math.floor(interval / 60));
+      setScheduleMinutes(interval % 60);
+      setScheduleMode(next.schedule?.mode || "interval");
+      setScheduleDailyTime(next.schedule?.daily_time || "09:00");
       setScheduleEnabled(Boolean(next.schedule?.enabled));
     }
-    setSettings(next.settings || {});
     if (selectedSessionId) {
       try {
         const detail = await apiJson(`/api/admin/sessions/${selectedSessionId}`);
@@ -87,7 +95,7 @@ export default function AdminApp() {
 
   useEffect(() => {
     const timer = setInterval(() => {
-      if (view === "overview" || view === "schedule") refreshAdmin(false).catch(() => {});
+      if (view === "overview" || view === "tasks" || view === "notices") refreshAdmin(false).catch(() => {});
     }, 15000);
     return () => clearInterval(timer);
   }, [view, scheduleDirty, selectedSessionId]);
@@ -101,7 +109,7 @@ export default function AdminApp() {
     return true;
   });
   const visibleUsers = (data.users || []).filter((item) => {
-    const text = `${item.username} ${item.display_name || ""} ${item.role} ${item.status} ${ROLE_LABEL[item.role] || ""} ${USER_STATUS[item.status] || ""}`.toLowerCase();
+    const text = `${item.username} ${item.display_name || ""} ${item.role} ${item.status} ${item.notify_email || ""} ${ROLE_LABEL[item.role] || ""} ${USER_STATUS[item.status] || ""} ${IMPORTANCE_LABEL[item.notify_min_importance] || ""}`.toLowerCase();
     return text.includes(appliedUserQuery.trim().toLowerCase());
   });
   const visibleUserIds = visibleUsers.map((item) => item.id);
@@ -110,6 +118,19 @@ export default function AdminApp() {
   const allSessionsSelected = visibleSessionIds.length > 0 && visibleSessionIds.every((id) => selectedSessionIds.includes(id));
   const unread = (data.notifications || []).filter((item) => item.channel === "inbox" && item.status === "unread").length;
   const sent = (data.notifications || []).filter((item) => item.channel === "email" && item.status === "sent").length;
+  const notifications = (data.notifications || []).filter((item) => {
+    if (noticeQuery.user_id && String(item.user_id) !== noticeQuery.user_id) return false;
+    if (noticeQuery.channel && item.channel !== noticeQuery.channel) return false;
+    if (noticeQuery.status && item.status !== noticeQuery.status) return false;
+    const date = (item.created_at || "").slice(0, 10);
+    if (noticeQuery.from && date < noticeQuery.from) return false;
+    if (noticeQuery.to && date > noticeQuery.to) return false;
+    if (noticeQuery.keyword) {
+      const text = `${item.title || ""} ${item.topic || ""} ${item.username || ""} ${item.display_name || ""}`.toLowerCase();
+      if (!text.includes(noticeQuery.keyword.trim().toLowerCase())) return false;
+    }
+    return true;
+  });
   const latest = (data.schedule?.jobs || [])[0];
   const topicUserCounts = new Map();
   for (const item of data.users || []) {
@@ -140,6 +161,25 @@ export default function AdminApp() {
 
   function toggleVisible(visibleIds, selectedIds, setter, allSelected) {
     setter(allSelected ? selectedIds.filter((id) => !visibleIds.includes(id)) : [...new Set([...selectedIds, ...visibleIds])]);
+  }
+
+  async function toggleEmailNotifications(item) {
+    const enabled = !item.email_notifications_enabled;
+    setEmailToggleUserId(item.id);
+    setUserHint("");
+    try {
+      await apiJson(`/api/admin/users/${item.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email_notifications_enabled: enabled }),
+      });
+      setUserHint(`已${enabled ? "启用" : "禁用"} ${item.username} 的邮件通知；站内通知不受影响。`);
+      await refreshAdmin();
+    } catch (error) {
+      setUserHint(error.message);
+    } finally {
+      setEmailToggleUserId(null);
+    }
   }
 
   async function deleteSelectedUsers() {
@@ -186,21 +226,29 @@ export default function AdminApp() {
   }
 
   const links = [
-    ["overview", "运行概况", <ChartBar size={18} />],
-    ["users", "用户管理", <Users size={18} />],
-    ["sessions", "会话管理", <ChatCircle size={18} />],
-    ["schedule", "定时抓取", <Clock size={18} />],
-    ["settings", "通知配置", <Envelope size={18} />],
-    ["jobs", "抓取记录", <ListBullets size={18} />],
-    ["notices", "通知记录", <Bell size={18} />],
-  ].map(([key, label, icon]) => ({
-    label,
+    { key: "overview", label: "运行概况", icon: <ChartBar size={18} /> },
+    { key: "users", label: "用户管理", icon: <Users size={18} /> },
+    { key: "sessions", label: "会话管理", icon: <ChatCircle size={18} /> },
+    { key: "tasks", label: "任务管理", icon: <Clock size={18} /> },
+    { key: "tasks", label: "调度配置", taskTab: "schedule", sub: true, icon: null },
+    { key: "tasks", label: "运行记录", taskTab: "jobs", sub: true, icon: null },
+    { key: "notices", label: "通知记录", icon: <Bell size={18} /> },
+  ].map((item) => ({
+    label: item.label,
     href: "/admin",
-    icon,
-    active: view === key,
+    icon: item.icon,
+    sub: item.sub,
+    active: item.taskTab
+      ? view === "tasks" && taskTab === item.taskTab
+      : view === item.key,
     onClick: (event) => {
       event.preventDefault();
-      setView(key);
+      if (item.taskTab) {
+        setTaskTab(item.taskTab);
+      } else if (item.key === "tasks") {
+        setTaskTab("schedule");
+      }
+      setView(item.key);
     },
   }));
 
@@ -241,7 +289,16 @@ export default function AdminApp() {
     >
       {view === "overview" && (
         <section>
-          <PageHead title="运行概况" description="查看用户规模、监测主题分布、抓取运行和通知发送情况。" />
+          <PageHead
+            title="运行概况"
+            description="查看用户规模、监测主题分布、抓取运行和通知发送情况。"
+            actions={
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={ghostButtonClass} onClick={() => { setTaskTab("jobs"); setView("tasks"); }}>查看抓取记录</button>
+                <button type="button" className={ghostButtonClass} onClick={() => setView("notices")}>查看通知记录</button>
+              </div>
+            }
+          />
           <BentoGrid className="mb-4 max-w-none md:auto-rows-auto md:grid-cols-4">
             <StatCard label="启用用户" value={ready ? `${(data.users || []).filter((item) => item.status === "active").length} 人` : "加载中"} />
             <StatCard label="定时状态" value={ready ? (data.schedule?.running ? "抓取中" : data.schedule?.enabled ? "运行中" : "已暂停") : "加载中"} />
@@ -391,7 +448,7 @@ export default function AdminApp() {
 
       {view === "users" && (
         <section>
-          <PageHead title="用户管理" description="在表格中查看用户，可通过弹窗新增或编辑，也可勾选后统一删除。" />
+          <PageHead title="用户管理" description="在表格中查看账号和通知偏好，可通过弹窗新增或编辑用户，也可勾选后统一删除。" />
           <div className="mb-3 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
             <form
               className="flex w-full flex-col gap-2 sm:flex-row sm:items-center md:max-w-xl"
@@ -401,7 +458,7 @@ export default function AdminApp() {
                 setSelectedUserIds([]);
               }}
             >
-              <input className={`${inputClass} w-full`} value={userQuery} placeholder="按用户名、显示名、角色或状态查询" onChange={(event) => setUserQuery(event.target.value)} />
+              <input className={`${inputClass} w-full`} value={userQuery} placeholder="按用户名、显示名、邮箱、角色或状态查询" onChange={(event) => setUserQuery(event.target.value)} />
               <button className={`${buttonClass} shrink-0 whitespace-nowrap`} type="submit">搜索</button>
             </form>
             <div className="flex gap-2">
@@ -441,6 +498,10 @@ export default function AdminApp() {
                   <th className="px-3 py-3 font-medium">显示名</th>
                   <th className="px-3 py-3 font-medium">角色</th>
                   <th className="px-3 py-3 font-medium">状态</th>
+                  <th className="px-3 py-3 font-medium">通知状态</th>
+                  <th className="px-3 py-3 font-medium">邮件通知</th>
+                  <th className="px-3 py-3 font-medium">接收邮箱</th>
+                  <th className="px-3 py-3 font-medium">提醒门槛</th>
                   <th className="px-3 py-3 font-medium">会话数</th>
                   <th className="px-3 py-3 font-medium">创建时间</th>
                   <th className="px-3 py-3 font-medium">操作</th>
@@ -463,6 +524,29 @@ export default function AdminApp() {
                     <td className="px-3 py-3">{item.display_name || item.username}</td>
                     <td className="px-3 py-3">{ROLE_LABEL[item.role] || item.role}</td>
                     <td className="px-3 py-3">{USER_STATUS[item.status] || item.status}</td>
+                    <td className="px-3 py-3">
+                      <span className={`rounded-full px-2.5 py-1 text-xs ${item.notify_enabled ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
+                        {item.notify_enabled ? "已开启" : "已关闭"}
+                      </span>
+                    </td>
+                    <td className="px-3 py-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`rounded-full px-2.5 py-1 text-xs ${item.email_notifications_enabled ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
+                          {item.email_notifications_enabled ? "已开启" : "已禁用"}
+                        </span>
+                        <button
+                          type="button"
+                          className={ghostButtonClass}
+                          aria-label={`${item.email_notifications_enabled ? "禁用" : "启用"} ${item.username} 的邮件通知`}
+                          disabled={emailToggleUserId === item.id}
+                          onClick={() => toggleEmailNotifications(item)}
+                        >
+                          {emailToggleUserId === item.id ? "处理中…" : item.email_notifications_enabled ? "禁用" : "启用"}
+                        </button>
+                      </div>
+                    </td>
+                    <td className="max-w-64 whitespace-normal break-all px-3 py-3 text-slate-600">{item.notify_email || "未配置"}</td>
+                    <td className="px-3 py-3">{IMPORTANCE_LABEL[item.notify_min_importance] || item.notify_min_importance || "-"}</td>
                     <td className="px-3 py-3">{item.session_count || 0}</td>
                     <td className="px-3 py-3">{item.created_at || "-"}</td>
                     <td className="px-3 py-3">
@@ -805,155 +889,272 @@ export default function AdminApp() {
         </section>
       )}
 
-      {view === "schedule" && (
+      {view === "tasks" && (
         <section>
-          <PageHead
-            title="定时抓取"
-            description="配置全局抓取开关和间隔。每个用户的监测主题在前台监测任务或个人信息中单独设置。"
-            actions={<button type="button" className={ghostButtonClass} onClick={async () => {
-              setScheduleHint("正在为各用户抓取热点…");
-              try {
-                const result = await apiJson("/api/schedule/run", { method: "POST" });
-                setScheduleHint(result.message || "抓取完成。");
-                await refreshAdmin();
-              } catch (error) {
-                setScheduleHint(error.message);
-              }
-            }}>立即抓取一次</button>}
-          />
-          <BentoGrid className="mb-4 max-w-none md:auto-rows-auto md:grid-cols-4">
-            <StatCard label="定时状态" value={data.schedule?.running ? "抓取中" : data.schedule?.enabled ? "运行中" : "已暂停"} />
-            <StatCard label="抓取间隔" value={`${data.schedule?.interval_minutes || scheduleInterval} 分钟`} />
-            <StatCard label="上次抓取" value={data.schedule?.last_run || "尚未执行"} />
-            <StatCard label="下次抓取" value={data.schedule?.enabled ? data.schedule?.next_run || "待计算" : "—"} />
-          </BentoGrid>
-          <form
-            className="rounded-2xl border border-slate-200 bg-white p-5"
-            onSubmit={async (event) => {
-              event.preventDefault();
-              const saved = await apiJson("/api/schedule", {
-                method: "PUT",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ schedule_enabled: scheduleEnabled, schedule_interval_minutes: scheduleInterval }),
-              });
-              setScheduleDirty(false);
-              setScheduleEnabled(Boolean(saved.enabled));
-              setScheduleInterval(Number(saved.interval_minutes || 30));
-              setScheduleHint("定时配置已保存。");
-              await refreshAdmin();
-            }}
-          >
-            <label className="mb-4 flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={scheduleEnabled} onChange={(event) => { setScheduleEnabled(event.target.checked); setScheduleDirty(true); }} />
-              启用定时抓取
-            </label>
-            <div className="mb-4 grid gap-3 md:grid-cols-4">
-              {INTERVALS.map(([minutes, title, desc]) => (
-                <button
-                  key={minutes}
-                  type="button"
-                  className={`cursor-pointer rounded-2xl border p-4 text-left ${scheduleInterval === minutes ? "border-blue-400 bg-blue-50" : "border-slate-200"}`}
-                  onClick={() => { setScheduleInterval(minutes); setScheduleDirty(true); }}
-                >
-                  <strong className="block">{title}</strong>
-                  <span className="text-sm text-slate-500">{desc}</span>
-                </button>
-              ))}
-            </div>
-            <button className={buttonClass} type="submit">保存定时配置</button>
-            <p className="mt-3 text-sm text-slate-500">{scheduleHint}</p>
-          </form>
-        </section>
-      )}
-
-      {view === "settings" && (
-        <section>
-          <PageHead title="通知配置" description="这里配置全局 SMTP。每个用户的接收邮箱和提醒门槛在各自账号中设置。" />
-          <form
-            className="grid max-w-2xl gap-4 rounded-2xl border border-slate-200 bg-white p-5"
-            onSubmit={async (event) => {
-              event.preventDefault();
-              const saved = await apiJson("/api/settings", {
-                method: "PUT",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  notify_email: settings.notify_email || "",
-                  smtp_host: settings.smtp_host || "",
-                  smtp_port: Number(settings.smtp_port || 465),
-                  smtp_user: settings.smtp_user || "",
-                  smtp_password: settings.smtp_password || "",
-                  smtp_from: settings.smtp_from || "",
-                  smtp_ssl: Boolean(settings.smtp_ssl),
-                }),
-              });
-              setSettings({ ...saved, smtp_password: "" });
-              setSettingsHint("配置已保存。");
-            }}
-          >
-            {[
-              ["notify_email", "测试接收邮箱", "email"],
-              ["smtp_host", "SMTP 服务器", "text"],
-              ["smtp_port", "SMTP 端口", "number"],
-              ["smtp_user", "SMTP 账号", "text"],
-              ["smtp_password", "SMTP 授权码", "password"],
-              ["smtp_from", "发件人", "text"],
-            ].map(([key, label, type]) => (
-              <Field key={key} label={label}>
-                <input
-                  className={inputClass}
-                  type={type}
-                  value={settings[key] || ""}
-                  placeholder={key === "smtp_password" ? (settings.smtp_password_set ? "已保存，留空则不修改" : "SMTP 授权码") : ""}
-                  onChange={(event) => setSettings({ ...settings, [key]: event.target.value })}
+          {taskTab === "schedule" && (
+            <>
+              <PageHead
+                title="调度配置"
+                description="可按固定间隔运行，或设置每天的执行时间。每日时间使用服务器本地时间；每个用户的监测主题单独设置。"
+                actions={<button type="button" className={ghostButtonClass} onClick={async () => {
+                  setScheduleHint("正在为各用户抓取热点…");
+                  try {
+                    const result = await apiJson("/api/schedule/run", { method: "POST" });
+                    setScheduleHint(result.message || "抓取完成。");
+                    await refreshAdmin();
+                  } catch (error) {
+                    setScheduleHint(error.message);
+                  }
+                }}>立即抓取一次</button>}
+              />
+              <BentoGrid className="mb-4 max-w-none md:auto-rows-auto md:grid-cols-4">
+                <StatCard label="定时状态" value={data.schedule?.running ? "抓取中" : data.schedule?.enabled ? "运行中" : "已暂停"} />
+                <StatCard
+                  label={data.schedule?.mode === "daily" ? "每日时间" : "抓取间隔"}
+                  value={data.schedule?.mode === "daily" ? (data.schedule?.daily_time || scheduleDailyTime) : `${data.schedule?.interval_minutes || scheduleInterval} 分钟`}
                 />
-              </Field>
-            ))}
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={Boolean(settings.smtp_ssl)} onChange={(event) => setSettings({ ...settings, smtp_ssl: event.target.checked })} />
-              使用 SSL
-            </label>
-            <div className="flex gap-2">
-              <button className={buttonClass} type="submit">保存配置</button>
-              <button type="button" className={ghostButtonClass} onClick={async () => {
-                setSettingsHint("正在发送测试邮件…");
-                const result = await apiJson("/api/settings/test-email", { method: "POST" });
-                setSettingsHint(result.message);
-              }}>发送测试邮件</button>
-            </div>
-            <p className="text-sm text-slate-500">{settingsHint}</p>
-          </form>
-        </section>
-      )}
-
-      {view === "jobs" && (
-        <section>
-          <PageHead title="抓取记录" description="查看定时执行和手动执行的结果。" />
-          <div className="flex max-h-[70vh] flex-col gap-3 overflow-auto">
-            {(data.schedule?.jobs || []).map((job) => (
-              <article key={job.id} className="rounded-2xl border border-slate-200 bg-white p-4">
-                <strong>{TRIGGER_LABEL[job.trigger_type] || job.trigger_type} · {JOB_STATUS[job.status] || job.status}</strong>
-                <p className="text-sm text-slate-500">{job.display_name || job.username || "未分配用户"} · {job.started_at}</p>
-                <p className="text-sm text-slate-600">主题：{job.keywords || "AI"} · 热点 {job.hotspot_count ?? 0} 条</p>
-                <p className="text-sm text-slate-600">{job.message}</p>
-              </article>
-            ))}
-          </div>
+                <StatCard label="上次抓取" value={data.schedule?.last_run || "尚未执行"} />
+                <StatCard label="下次抓取" value={data.schedule?.enabled ? data.schedule?.next_run || "待计算" : "—"} />
+              </BentoGrid>
+              <form
+                className="rounded-2xl border border-slate-200 bg-white p-5"
+                onSubmit={async (event) => {
+                  event.preventDefault();
+                  const validIntervalParts = scheduleHours !== ""
+                    && scheduleMinutes !== ""
+                    && Number.isInteger(Number(scheduleHours))
+                    && Number.isInteger(Number(scheduleMinutes))
+                    && Number(scheduleHours) >= 0
+                    && Number(scheduleHours) <= 168
+                    && Number(scheduleMinutes) >= 0
+                    && Number(scheduleMinutes) <= 59;
+                  if (scheduleMode === "interval" && (!validIntervalParts || scheduleInterval < 5 || scheduleInterval > 10080)) {
+                    setScheduleHint("请填写有效的小时和分钟，总间隔需在 5 分钟到 7 天之间。");
+                    return;
+                  }
+                  setScheduleSaving(true);
+                  setScheduleHint("正在保存定时配置…");
+                  try {
+                    const payload = {
+                      schedule_enabled: scheduleEnabled,
+                      schedule_mode: scheduleMode,
+                      schedule_interval_minutes: scheduleMode === "interval" ? Number(scheduleInterval) : undefined,
+                      schedule_daily_time: scheduleMode === "daily" ? scheduleDailyTime : undefined,
+                    };
+                    const saved = await apiJson("/api/schedule", {
+                      method: "PUT",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify(payload),
+                    });
+                    setScheduleDirty(false);
+                    setScheduleEnabled(Boolean(saved.enabled));
+                    setScheduleMode(saved.mode || "interval");
+                    const interval = Number(saved.interval_minutes || 30);
+                    setScheduleHours(Math.floor(interval / 60));
+                    setScheduleMinutes(interval % 60);
+                    setScheduleDailyTime(saved.daily_time || "09:00");
+                    setScheduleHint("定时配置已保存。");
+                    await refreshAdmin();
+                  } catch (error) {
+                    setScheduleHint(error.message || "保存定时配置失败。");
+                  } finally {
+                    setScheduleSaving(false);
+                  }
+                }}
+              >
+                <label className="mb-4 flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={scheduleEnabled} onChange={(event) => { setScheduleEnabled(event.target.checked); setScheduleDirty(true); }} />
+                  启用定时抓取
+                </label>
+                <fieldset className="mb-4">
+                  <legend className="mb-2 text-sm font-medium text-slate-700">运行方式</legend>
+                  <div className="grid gap-3 md:grid-cols-2">
+                    {[
+                      ["interval", "固定间隔", "按照指定分钟数重复抓取"],
+                      ["daily", "每日定时", "每天在指定时刻抓取一次"],
+                    ].map(([mode, title, description]) => (
+                      <label key={mode} className={`flex cursor-pointer items-start gap-3 rounded-2xl border p-4 ${scheduleMode === mode ? "border-blue-400 bg-blue-50" : "border-slate-200"}`}>
+                        <input
+                          type="radio"
+                          name="schedule-mode"
+                          value={mode}
+                          checked={scheduleMode === mode}
+                          onChange={() => { setScheduleMode(mode); setScheduleDirty(true); }}
+                        />
+                        <span>
+                          <strong className="block text-slate-900">{title}</strong>
+                          <span className="text-sm text-slate-500">{description}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+                {scheduleMode === "interval" ? (
+                  <div className="mb-4">
+                    <div className="mb-3 grid gap-3 md:grid-cols-4">
+                      {INTERVALS.map(([minutes, title, desc]) => (
+                        <button
+                          key={minutes}
+                          type="button"
+                          className={`cursor-pointer rounded-2xl border p-4 text-left ${scheduleInterval === minutes ? "border-blue-400 bg-blue-50" : "border-slate-200"}`}
+                          onClick={() => {
+                            setScheduleHours(Math.floor(minutes / 60));
+                            setScheduleMinutes(minutes % 60);
+                            setScheduleDirty(true);
+                          }}
+                        >
+                          <strong className="block">{title}</strong>
+                          <span className="text-sm text-slate-500">{desc}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <fieldset>
+                      <legend className="mb-2 text-sm font-medium text-slate-700">自定义间隔</legend>
+                      <div className="grid max-w-xl gap-3 sm:grid-cols-2">
+                        <label htmlFor="schedule-interval-hours" className="text-sm text-slate-600">
+                          小时
+                          <input
+                            id="schedule-interval-hours"
+                            className={`${inputClass} mt-1`}
+                            type="number"
+                            min="0"
+                            max="168"
+                            step="1"
+                            required
+                            value={scheduleHours}
+                            aria-describedby="schedule-interval-hint"
+                            onChange={(event) => { setScheduleHours(event.target.value === "" ? "" : Number(event.target.value)); setScheduleDirty(true); }}
+                          />
+                        </label>
+                        <label htmlFor="schedule-interval-minutes" className="text-sm text-slate-600">
+                          分钟
+                          <input
+                            id="schedule-interval-minutes"
+                            className={`${inputClass} mt-1`}
+                            type="number"
+                            min="0"
+                            max="59"
+                            step="1"
+                            required
+                            value={scheduleMinutes}
+                            aria-describedby="schedule-interval-hint"
+                            onChange={(event) => { setScheduleMinutes(event.target.value === "" ? "" : Number(event.target.value)); setScheduleDirty(true); }}
+                          />
+                        </label>
+                      </div>
+                      <p id="schedule-interval-hint" className="mt-1 text-sm text-slate-500">总间隔需在 5 分钟到 7 天之间，例如 1 小时 30 分钟。</p>
+                    </fieldset>
+                  </div>
+                ) : (
+                  <div className="mb-4 max-w-xs">
+                    <label htmlFor="schedule-daily-time" className="mb-1 block text-sm font-medium text-slate-700">每天运行时间</label>
+                    <input
+                      id="schedule-daily-time"
+                      className={inputClass}
+                      type="time"
+                      step="60"
+                      required
+                      value={scheduleDailyTime}
+                      onChange={(event) => { setScheduleDailyTime(event.target.value); setScheduleDirty(true); }}
+                    />
+                    <p className="mt-1 text-sm text-slate-500">按服务器本地时间每天执行一次。</p>
+                  </div>
+                )}
+                <button className={`${buttonClass} disabled:cursor-not-allowed disabled:opacity-50`} type="submit" disabled={scheduleSaving}>
+                  {scheduleSaving ? "保存中…" : "保存定时配置"}
+                </button>
+                <p className="mt-3 text-sm text-slate-500">{scheduleHint}</p>
+              </form>
+            </>
+          )}
+          {taskTab === "jobs" && (
+            <>
+              <PageHead title="运行记录" description={`最近最多 ${data.schedule?.jobs?.length || 0} 条定时与手动抓取任务的执行结果。`} />
+              <div className="flex max-h-[70vh] flex-col gap-3 overflow-auto">
+                {(data.schedule?.jobs || []).map((job) => (
+                  <article key={job.id} className="rounded-2xl border border-slate-200 bg-white p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <strong>{TRIGGER_LABEL[job.trigger_type] || job.trigger_type} · {JOB_STATUS[job.status] || job.status}</strong>
+                      <span className="text-sm text-slate-500">{job.started_at}</span>
+                    </div>
+                    <p className="mt-1 text-sm text-slate-500">{job.display_name || job.username || "未分配用户"}</p>
+                    <p className="text-sm text-slate-600">主题：{job.keywords || "AI"} · 热点 {job.hotspot_count ?? 0} 条</p>
+                    <p className="text-sm text-slate-600">{job.message}</p>
+                  </article>
+                ))}
+                {ready && !(data.schedule?.jobs || []).length && (
+                  <p className="rounded-2xl border border-slate-200 bg-white px-4 py-8 text-center text-sm text-slate-500">暂无抓取运行记录。</p>
+                )}
+              </div>
+            </>
+          )}
         </section>
       )}
 
       {view === "notices" && (
         <section>
-          <PageHead title="通知记录" description="查看站内通知和邮件发送状态。" />
+          <PageHead title="通知送达记录" description="按用户、主题、通知渠道、状态和日期筛选最近的站内与邮件通知结果。" />
+          <form
+            className="mb-4 grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:grid-cols-2 xl:grid-cols-6"
+            onSubmit={(event) => event.preventDefault()}
+          >
+            <label className="flex flex-col gap-2 text-sm font-medium text-slate-700">
+              用户
+              <select className={inputClass} value={noticeQuery.user_id} onChange={(event) => setNoticeQuery({ ...noticeQuery, user_id: event.target.value })}>
+                <option value="">全部用户</option>
+                {(data.users || []).map((item) => <option key={item.id} value={item.id}>{item.display_name || item.username}</option>)}
+              </select>
+            </label>
+            <label className="flex flex-col gap-2 text-sm font-medium text-slate-700">
+              渠道
+              <select className={inputClass} value={noticeQuery.channel} onChange={(event) => setNoticeQuery({ ...noticeQuery, channel: event.target.value })}>
+                <option value="">全部渠道</option>
+                <option value="inbox">站内通知</option>
+                <option value="email">邮件通知</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-2 text-sm font-medium text-slate-700">
+              状态
+              <select className={inputClass} value={noticeQuery.status} onChange={(event) => setNoticeQuery({ ...noticeQuery, status: event.target.value })}>
+                <option value="">全部状态</option>
+                <option value="sent">已发送</option>
+                <option value="failed">失败</option>
+                <option value="skipped">已跳过</option>
+                <option value="unread">未读</option>
+                <option value="read">已读</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-2 text-sm font-medium text-slate-700">
+              开始日期
+              <input className={inputClass} type="date" value={noticeQuery.from} onChange={(event) => setNoticeQuery({ ...noticeQuery, from: event.target.value })} />
+            </label>
+            <label className="flex flex-col gap-2 text-sm font-medium text-slate-700">
+              结束日期
+              <input className={inputClass} type="date" value={noticeQuery.to} onChange={(event) => setNoticeQuery({ ...noticeQuery, to: event.target.value })} />
+            </label>
+            <label className="flex flex-col gap-2 text-sm font-medium text-slate-700">
+              主题或关键词
+              <input className={inputClass} value={noticeQuery.keyword} onChange={(event) => setNoticeQuery({ ...noticeQuery, keyword: event.target.value })} placeholder="搜索用户、主题或标题" />
+            </label>
+          </form>
+          <p className="mb-2 text-sm text-slate-500">显示最近最多 80 条记录中的 {notifications.length} 条。</p>
           <div className="max-h-[70vh] overflow-auto rounded-2xl border border-slate-200 bg-white">
-            {(data.notifications || []).map((item) => (
-              <div key={item.id} className="flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-3 last:border-b-0">
-                <div>
-                  <strong>{item.title}</strong>
-                  <p className="text-sm text-slate-500">{item.display_name || item.username} · {item.topic || "未标注主题"} · {item.created_at}</p>
+            {notifications.map((item) => (
+              <div key={item.id} className="flex flex-col gap-2 border-b border-slate-100 px-4 py-3 last:border-b-0 md:flex-row md:items-center md:justify-between">
+                <div className="min-w-0">
+                  <strong className="block truncate">{item.title}</strong>
+                  <p className="text-sm text-slate-500">{item.display_name || item.username} · {item.topic || "未标注主题"}</p>
                 </div>
-                <span className="text-xs text-slate-600">{CHANNEL_LABEL[item.channel] || item.channel} · {STATUS_LABEL[item.status] || item.status}</span>
+                <div className="flex shrink-0 flex-wrap items-center gap-2 text-sm">
+                  <span className="rounded-full bg-slate-100 px-2.5 py-1 text-slate-700">{CHANNEL_LABEL[item.channel] || item.channel}</span>
+                  <span className={`rounded-full px-2.5 py-1 ${item.status === "failed" ? "bg-rose-50 text-rose-700" : item.status === "sent" || item.status === "read" ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>{STATUS_LABEL[item.status] || item.status}</span>
+                  <time className="text-xs text-slate-500">{item.created_at}</time>
+                </div>
               </div>
             ))}
+            {ready && !notifications.length && (
+              <p className="px-4 py-8 text-center text-sm text-slate-500">没有符合筛选条件的通知记录。</p>
+            )}
           </div>
         </section>
       )}

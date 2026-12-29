@@ -120,7 +120,10 @@ def notify_hotspots(
     )
 
     recipients = parse_emails(settings.get("notify_email"))
-    if recipients:
+    email_notifications_enabled = settings.get("email_notifications_enabled", "true").lower() == "true"
+    if not email_notifications_enabled:
+        email_result = {"ok": False, "status": "skipped", "message": "管理员已禁用该用户的邮件通知"}
+    elif recipients:
         email_result = send_email(settings, f"【热点通知】{keyword}", body)
     else:
         email_result = {"ok": False, "status": "skipped", "message": "未配置接收邮箱"}

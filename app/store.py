@@ -18,6 +18,7 @@ _conn = None
 DEFAULT_USER_SETTINGS = {
     "schedule_keywords": "AI,大模型,DeepSeek,Claude,智能体",
     "notify_enabled": "true",
+    "email_notifications_enabled": "true",
     "notify_email": "",
     "notify_min_importance": "high",
 }
@@ -33,7 +34,9 @@ DEFAULT_SYSTEM_SETTINGS = {
     "smtp_from": "",
     "smtp_ssl": "true",
     "schedule_enabled": "true",
+    "schedule_mode": "interval",
     "schedule_interval_minutes": "30",
+    "schedule_daily_time": "09:00",
     "schedule_keywords": "AI,大模型,DeepSeek,Claude,智能体",
     "schedule_last_run": "",
     "schedule_next_run": "",
@@ -127,6 +130,7 @@ def init_db() -> None:
             conn.rollback()
             raise
     _ensure_user_email_columns()
+    _ensure_user_notification_columns()
     _seed_settings()
     _seed_users()
     _migrate_sqlite_if_needed()
@@ -151,6 +155,14 @@ def _ensure_user_email_columns() -> None:
         statements.append("ADD COLUMN smtp_ssl TINYINT(1) NOT NULL DEFAULT 1")
     if statements:
         execute("ALTER TABLE user_emails " + ", ".join(statements))
+
+
+def _ensure_user_notification_columns() -> None:
+    columns = {row.get("Field") for row in query("SHOW COLUMNS FROM users")}
+    if "email_notifications_enabled" not in columns:
+        execute(
+            "ALTER TABLE users ADD COLUMN email_notifications_enabled TINYINT(1) NOT NULL DEFAULT 1"
+        )
 
 
 def _seed_settings() -> None:
@@ -834,7 +846,9 @@ def public_settings() -> dict[str, Any]:
     settings["smtp_ssl"] = settings.get("smtp_ssl", "true").lower() == "true"
     settings["smtp_port"] = int(settings.get("smtp_port") or 465)
     settings["schedule_enabled"] = settings.get("schedule_enabled", "false").lower() == "true"
+    settings["schedule_mode"] = settings.get("schedule_mode") or "interval"
     settings["schedule_interval_minutes"] = int(settings.get("schedule_interval_minutes") or 30)
+    settings["schedule_daily_time"] = settings.get("schedule_daily_time") or "09:00"
     settings["schedule_keywords"] = settings.get("schedule_keywords") or "AI,大模型,DeepSeek,Claude,智能体"
     settings["schedule_last_run"] = settings.get("schedule_last_run") or ""
     settings["schedule_next_run"] = settings.get("schedule_next_run") or ""
@@ -1327,9 +1341,11 @@ def get_user_settings(user_id: int) -> dict[str, str]:
     topics = query("SELECT topic FROM user_topics WHERE user_id = ? ORDER BY id ASC", (user_id,))
     emails = query("SELECT email FROM user_emails WHERE user_id = ? ORDER BY id ASC", (user_id,))
     notify_enabled = user.get("notify_enabled")
+    email_notifications_enabled = user.get("email_notifications_enabled", True)
     return {
         "schedule_keywords": ",".join(row["topic"] for row in topics) or DEFAULT_USER_SETTINGS["schedule_keywords"],
         "notify_enabled": "true" if notify_enabled in (1, True, "1", "true") else "false",
+        "email_notifications_enabled": "true" if email_notifications_enabled in (1, True, "1", "true") else "false",
         "notify_email": ",".join(row["email"] for row in emails),
         "notify_min_importance": user.get("notify_min_importance") or "high",
     }
@@ -1355,6 +1371,7 @@ def public_user_settings(user_id: int) -> dict[str, Any]:
     return {
         "schedule_keywords": settings.get("schedule_keywords") or DEFAULT_USER_SETTINGS["schedule_keywords"],
         "notify_enabled": settings.get("notify_enabled", "false").lower() == "true",
+        "email_notifications_enabled": settings.get("email_notifications_enabled", "true").lower() == "true",
         "notify_email": settings.get("notify_email") or "",
         "notify_min_importance": settings.get("notify_min_importance") or "high",
     }
@@ -1475,7 +1492,16 @@ def update_user(user_id: int, **fields: Any) -> dict[str, Any] | None:
     allowed = {
         key: value
         for key, value in mapped.items()
-        if key in {"display_name", "role", "status", "password_hash", "avatar_url", "notify_enabled", "notify_min_importance"}
+        if key in {
+            "display_name",
+            "role",
+            "status",
+            "password_hash",
+            "avatar_url",
+            "notify_enabled",
+            "email_notifications_enabled",
+            "notify_min_importance",
+        }
         and value is not None
     }
     if allowed:

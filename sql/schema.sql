@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS users (
   role VARCHAR(16) NOT NULL,
   status VARCHAR(16) NOT NULL,
   notify_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  email_notifications_enabled TINYINT(1) NOT NULL DEFAULT 1,
   notify_min_importance VARCHAR(16) NOT NULL DEFAULT 'high',
   created_at DATETIME NOT NULL,
   updated_at DATETIME NOT NULL,

@@ -29,14 +29,35 @@ def compute_next_run(interval_minutes: int, from_time: datetime | None = None) -
     return (base + timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def compute_next_daily_run(daily_time: str, from_time: datetime | None = None) -> str:
+    try:
+        scheduled = datetime.strptime(daily_time, "%H:%M")
+    except (TypeError, ValueError) as exc:
+        raise ValueError("每日抓取时间必须使用 HH:MM 格式") from exc
+    if scheduled.strftime("%H:%M") != daily_time:
+        raise ValueError("每日抓取时间必须使用 HH:MM 格式")
+
+    base = from_time or datetime.now()
+    next_run = base.replace(hour=scheduled.hour, minute=scheduled.minute, second=0, microsecond=0)
+    if next_run <= base:
+        next_run += timedelta(days=1)
+    return next_run.strftime("%Y-%m-%d %H:%M:%S")
+
+
 def refresh_next_run(settings: dict | None = None) -> str:
     current = settings or store.get_settings()
     enabled = str(current.get("schedule_enabled", "false")).lower() == "true"
     if not enabled:
         store.update_settings({"schedule_next_run": ""})
         return ""
-    interval = int(current.get("schedule_interval_minutes") or 30)
-    next_run = compute_next_run(interval)
+    mode = current.get("schedule_mode") or "interval"
+    if mode == "interval":
+        interval = int(current.get("schedule_interval_minutes") or 30)
+        next_run = compute_next_run(interval)
+    elif mode == "daily":
+        next_run = compute_next_daily_run(current.get("schedule_daily_time") or "09:00")
+    else:
+        raise ValueError(f"不支持的定时抓取模式：{mode}")
     store.update_settings({"schedule_next_run": next_run})
     return next_run
 
@@ -95,7 +116,9 @@ def status() -> dict:
     settings = store.public_settings()
     return {
         "enabled": settings.get("schedule_enabled"),
+        "mode": settings.get("schedule_mode"),
         "interval_minutes": settings.get("schedule_interval_minutes"),
+        "daily_time": settings.get("schedule_daily_time"),
         "keywords": settings.get("schedule_keywords"),
         "last_run": settings.get("schedule_last_run"),
         "next_run": settings.get("schedule_next_run"),

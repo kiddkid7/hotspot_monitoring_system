@@ -48,6 +48,8 @@ export function Shell({
                   }}
                   className={cn(
                     "rounded-xl px-2 transition-colors duration-200 hover:bg-blue-50",
+                    link.sub && !admin && "ml-5 border-l border-blue-100 pl-4",
+                    link.sub && admin && "ml-5 border-l border-slate-200 pl-4",
                     link.active && "bg-blue-50",
                     admin && "hover:bg-slate-200/70",
                     admin && link.active && "bg-slate-200/80",

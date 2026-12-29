@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime
 from pathlib import Path
 
 from contextlib import asynccontextmanager
@@ -115,6 +116,8 @@ class SettingsRequest(BaseModel):
 class ScheduleRequest(BaseModel):
     schedule_enabled: bool | None = None
     schedule_interval_minutes: int | None = None
+    schedule_mode: str | None = None
+    schedule_daily_time: str | None = None
 
 
 class UserCreateRequest(BaseModel):
@@ -132,6 +135,7 @@ class UserUpdateRequest(BaseModel):
     schedule_keywords: str | None = None
     notify_email: str | None = None
     notify_enabled: bool | None = None
+    email_notifications_enabled: bool | None = None
     notify_min_importance: str | None = None
 
 
@@ -542,11 +546,25 @@ def put_schedule(body: ScheduleRequest, request: Request) -> dict:
     payload = body.model_dump()
     if payload.get("schedule_enabled") is not None:
         payload["schedule_enabled"] = "true" if payload["schedule_enabled"] else "false"
+    if payload.get("schedule_mode") is not None:
+        mode = payload["schedule_mode"].strip()
+        if mode not in {"interval", "daily"}:
+            raise HTTPException(status_code=400, detail="抓取模式仅支持 interval 或 daily")
+        payload["schedule_mode"] = mode
     if payload.get("schedule_interval_minutes") is not None:
         minutes = int(payload["schedule_interval_minutes"])
-        if minutes not in {5, 15, 30, 60}:
-            raise HTTPException(status_code=400, detail="抓取间隔仅支持 5 / 15 / 30 / 60 分钟")
+        if not 5 <= minutes <= 10080:
+            raise HTTPException(status_code=400, detail="抓取间隔必须在 5 到 10080 分钟之间")
         payload["schedule_interval_minutes"] = str(minutes)
+    if payload.get("schedule_daily_time") is not None:
+        daily_time = payload["schedule_daily_time"].strip()
+        try:
+            parsed_time = datetime.strptime(daily_time, "%H:%M")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="每日抓取时间必须使用 HH:MM 格式") from exc
+        if parsed_time.strftime("%H:%M") != daily_time:
+            raise HTTPException(status_code=400, detail="每日抓取时间必须使用 HH:MM 格式")
+        payload["schedule_daily_time"] = daily_time
     store.update_settings(payload)
     scheduler.refresh_next_run()
     return scheduler.status()
@@ -607,6 +625,9 @@ def admin_update_user(user_id: int, body: UserUpdateRequest, request: Request) -
         "role": body.role,
         "status": body.status,
         "password_hash": auth.hash_password(body.password) if body.password else None,
+        "email_notifications_enabled": (
+            1 if body.email_notifications_enabled else 0
+        ) if body.email_notifications_enabled is not None else None,
     }
     store.update_user(user_id, **fields)
     if body.status == "disabled":

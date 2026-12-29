@@ -323,6 +323,8 @@ function mailboxDefaults(email) {
 function MailSendView({
   deliveries,
   mailEmails,
+  panel,
+  emailNotificationsEnabled,
   emailHint,
   saving,
   onSaveEmail,
@@ -330,7 +332,6 @@ function MailSendView({
   onTestEmail,
   onDeleteDeliveries,
 }) {
-  const [panel, setPanel] = useState("send");
   const [selectedEmailIds, setSelectedEmailIds] = useState([]);
   const [selectedDeliveryKeys, setSelectedDeliveryKeys] = useState([]);
   const [dialog, setDialog] = useState(null);
@@ -422,15 +423,13 @@ function MailSendView({
   return (
     <section>
       <PageHead title="邮件发送" description="查看每次定时监测推送了多少热点、发给了谁，并维护用于链接发信的邮箱配置。" />
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+      {!emailNotificationsEnabled && (
+        <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800" role="status">
+          管理员已暂停自动邮件通知；站内通知仍正常。你仍可手动测试邮箱配置。
+        </p>
+      )}
+      <div className="mb-4 flex justify-end">
         <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            className={ghostButtonClass}
-            onClick={() => setPanel(showingConfig ? "send" : "config")}
-          >
-            {showingConfig ? "查看邮件发送" : "查看邮箱配置"}
-          </button>
           {showingConfig && (
             <button type="button" className={buttonClass} onClick={openCreateDialog}>添加邮箱配置</button>
           )}
@@ -647,6 +646,7 @@ function Badge({ children, tone = "slate" }) {
 
 export default function WorkbenchApp() {
   const [view, setView] = useState("workbench");
+  const [emailPanel, setEmailPanel] = useState("send");
   const [user, setUser] = useState(null);
   const [ready, setReady] = useState(false);
   const [overview, setOverview] = useState({ sessions: [], tasks: [], briefings: [], notifications: [], mail_deliveries: [], mail_emails: [], settings: {} });
@@ -980,17 +980,25 @@ export default function WorkbenchApp() {
     { label: "智能体", view: "workbench", icon: <ChatCircle size={18} /> },
     { label: "检测任务", view: "tasks", icon: <ListChecks size={18} /> },
     { label: "邮件发现", view: "notifications", icon: <Envelope size={18} /> },
+    { label: "发送详情", view: "notifications", panel: "send", sub: true, icon: null },
+    { label: "邮件配置", view: "notifications", panel: "config", sub: true, icon: null },
     ...(user?.role === "admin"
       ? [{ label: "管理端", href: "/admin", icon: <GearSix size={18} /> }]
       : []),
   ].map((item) => ({
     label: item.label,
     href: item.href || "/",
-    active: item.view ? view === item.view : false,
+    active: item.panel ? view === item.view && emailPanel === item.panel : item.view ? view === item.view : false,
     icon: item.icon,
+    sub: item.sub,
     onClick: item.view
       ? (event) => {
           event.preventDefault();
+          if (item.panel) {
+            setEmailPanel(item.panel);
+          } else if (item.view === "notifications") {
+            setEmailPanel("send");
+          }
           setView(item.view);
         }
       : undefined,
@@ -1005,11 +1013,6 @@ export default function WorkbenchApp() {
       links={links}
       footer={
         <div className="relative">
-          {user?.role === "admin" && (
-            <a href="/admin" className="mb-3 flex h-10 items-center justify-center rounded-xl border border-blue-100 text-sm text-blue-800 hover:bg-blue-50">
-              管理端
-            </a>
-          )}
           {menuOpen && (
             <div className="absolute bottom-14 left-0 right-0 rounded-xl border border-blue-100 bg-white p-1 shadow-lg">
               <button type="button" className="flex h-10 w-full cursor-pointer items-center gap-2 rounded-lg px-3 text-sm hover:bg-blue-50" onClick={() => { setView("profile"); setMenuOpen(false); }}>
@@ -1269,6 +1272,8 @@ export default function WorkbenchApp() {
         <MailSendView
           deliveries={overview.mail_deliveries || []}
           mailEmails={overview.mail_emails || []}
+          panel={emailPanel}
+          emailNotificationsEnabled={overview.settings?.email_notifications_enabled !== false}
           emailHint={emailHint}
           saving={emailSaving}
           onSaveEmail={saveMailEmail}
