@@ -9,6 +9,7 @@ interface Links {
   href: string;
   icon: React.JSX.Element | React.ReactNode;
   sub?: boolean;
+  active?: boolean;
 }
 
 interface SidebarContextProps {
@@ -115,16 +116,20 @@ export const MobileSidebar = ({
     <>
       <div
         className={cn(
-          "h-10 px-4 py-4 flex flex-row md:hidden  items-center justify-between bg-neutral-100 dark:bg-neutral-800 w-full"
+          "flex h-12 w-full flex-row items-center justify-between border-b border-[#233f60] bg-[#102a43] px-4 text-white md:hidden"
         )}
         {...props}
       >
-        <div className="flex justify-end z-20 w-full">
-          <IconMenu2
-            className="text-neutral-800 dark:text-neutral-200"
-            onClick={() => setOpen(!open)}
-          />
-        </div>
+        <span className="text-sm font-semibold tracking-wide text-white">智讯雷达</span>
+        <button
+          type="button"
+          aria-label={open ? "收起导航" : "打开导航"}
+          aria-expanded={open}
+          className="flex h-11 w-11 items-center justify-center rounded-xl text-[#bfdbfe] transition-colors hover:bg-white/10"
+          onClick={() => setOpen(!open)}
+        >
+          <IconMenu2 aria-hidden="true" size={22} />
+        </button>
         <AnimatePresence>
           {open && (
             <motion.div
@@ -135,16 +140,19 @@ export const MobileSidebar = ({
                 duration: 0.3,
                 ease: "easeInOut",
               }}
-              className={cn(
-                "fixed h-full w-full inset-0 bg-white dark:bg-neutral-900 p-10 z-[100] flex flex-col justify-between",
-                className
-              )}
+              className={cn("fixed inset-0 z-[100] flex h-dvh w-full flex-col justify-between bg-[#102a43] p-6 pt-16 text-white", className)}
             >
               <div
-                className="absolute right-10 top-10 z-50 text-neutral-800 dark:text-neutral-200"
-                onClick={() => setOpen(!open)}
+                className="absolute right-4 top-3 z-50"
               >
-                <IconX />
+                <button
+                  type="button"
+                  aria-label="关闭导航"
+                  className="flex h-11 w-11 items-center justify-center rounded-xl text-[#bfdbfe] hover:bg-white/10"
+                  onClick={() => setOpen(false)}
+                >
+                  <IconX aria-hidden="true" size={22} />
+                </button>
               </div>
               {children}
             </motion.div>
@@ -162,15 +170,17 @@ export const SidebarLink = ({
 }: {
   link: Links;
   className?: string;
+  "aria-current"?: "page" | undefined;
 }) => {
   const { open, animate } = useSidebar();
   return (
     <a
       href={link.href}
       className={cn(
-        "flex items-center justify-start gap-2  group/sidebar py-2",
+        "group/sidebar flex items-center justify-start gap-3 py-2",
         className
       )}
+      aria-current={link.active ? "page" : undefined}
       {...props}
     >
       {link.icon}
@@ -180,7 +190,10 @@ export const SidebarLink = ({
           display: animate ? (open ? "inline-block" : "none") : "inline-block",
           opacity: animate ? (open ? 1 : 0) : 1,
         }}
-        className="text-neutral-700 dark:text-neutral-200 text-sm group-hover/sidebar:translate-x-1 transition duration-150 whitespace-pre inline-block !p-0 !m-0"
+        className={cn(
+          "inline-block whitespace-pre text-sm text-[#c7d7e8] transition duration-150 group-hover/sidebar:translate-x-1 !m-0 !p-0",
+          link.active && "font-medium text-[#bfdbfe]",
+        )}
       >
         {link.label}
       </motion.span>

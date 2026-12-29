@@ -19,6 +19,7 @@ import {
 } from "@phosphor-icons/react";
 import { BentoGrid } from "@/components/ui/bento-grid";
 import { Card, CardDescription, CardTitle } from "@/components/ui/card-hover-effect";
+import { Spotlight } from "@/components/ui/spotlight";
 import { Avatar } from "@/components/Avatar";
 import { Field, PageHead, Shell, StatCard, buttonClass, ghostButtonClass, inputClass } from "@/components/Shell";
 import { apiFetch, apiJson } from "@/lib/api";
@@ -77,7 +78,93 @@ function sourceLabel(source) {
   return SOURCE_LABEL[source] || source || "未知来源";
 }
 
-function ReportsView({ briefings }) {
+function DiscoveryHero({ latestHotspot, topics, canBrowseFeed, loading, onOpenTasks }) {
+  const hasTopics = topics.length > 0;
+
+  return (
+    <div className="relative isolate mb-4 overflow-hidden rounded-[24px] border border-[#233f60] bg-[#102a43] p-5 text-white shadow-sm md:p-6">
+      <Spotlight className="-left-24 -top-40 opacity-35 md:-left-36 md:-top-52" fill="#60a5fa" />
+      <div className="relative z-10 grid gap-5 lg:grid-cols-[1.05fr_0.95fr] lg:items-center">
+        <div>
+          <p className="flex items-center gap-2 text-[11px] font-semibold tracking-[0.2em] text-[#bfdbfe]">
+            <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-[#60a5fa]" />
+            AI HOTSPOT RADAR · 最新动态
+          </p>
+          <h3 className="mt-3 text-2xl font-semibold leading-tight tracking-tight text-white md:text-3xl">
+            新信号，先一步看见。
+          </h3>
+          <p className="mt-2 max-w-xl text-sm leading-6 text-[#c7d7e8]">
+            聚合监测主题的最新热点，快速阅读摘要、判断重要程度并追溯原文。
+          </p>
+          {canBrowseFeed ? (
+            <a
+              className="mt-4 inline-flex min-h-11 items-center justify-center rounded-xl bg-[#93c5fd] px-4 text-sm font-semibold text-[#102a43] transition-colors hover:bg-[#bfdbfe] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              href="#hotspot-feed"
+            >
+              浏览热点流
+            </a>
+          ) : (
+            <button
+              className="mt-4 inline-flex min-h-11 cursor-pointer items-center justify-center rounded-xl bg-[#93c5fd] px-4 text-sm font-semibold text-[#102a43] transition-colors hover:bg-[#bfdbfe] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:cursor-not-allowed disabled:opacity-60"
+              type="button"
+              disabled={loading}
+              onClick={onOpenTasks}
+            >
+              {loading ? "加载中…" : hasTopics ? "查看监测主题" : "添加监测主题"}
+            </button>
+          )}
+        </div>
+        <article className="rounded-2xl border border-white/15 bg-white/[0.06] p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium tracking-wide text-[#bfdbfe]">最新发现</span>
+            {latestHotspot ? (
+              <Badge tone={latestHotspot.importance || "medium"}>
+                {IMPORTANCE_LABEL[latestHotspot.importance] || latestHotspot.importance || "热点"}
+              </Badge>
+            ) : (
+              <span className="rounded-full border border-white/15 px-2.5 py-1 text-xs text-[#c7d7e8]">
+                {loading ? "读取中" : hasTopics ? "等待更新" : "开始监测"}
+              </span>
+            )}
+          </div>
+          <h4 className="mt-3 text-base font-semibold leading-7 text-white">
+            {latestHotspot
+              ? cleanText(latestHotspot.title)
+              : loading
+                ? "正在加载热点动态"
+              : hasTopics
+                ? "已配置主题，等待热点更新"
+                : "添加关注主题，开启热点追踪"}
+          </h4>
+          <p className="mt-2 text-sm leading-6 text-[#c7d7e8]">
+            {latestHotspot
+              ? `${latestHotspot.topic} · 抓取于 ${latestHotspot.created_at || "时间未知"}`
+              : loading
+                ? "正在读取监测主题与热点数据。"
+              : hasTopics
+                ? "抓取完成后，有价值的新信号会出现在这里。"
+                : "保存主题后，系统会持续整理热点与来源。"}
+          </p>
+          {!latestHotspot && hasTopics && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {topics.slice(0, 3).map((topic) => (
+                <span key={topic} className="rounded-full border border-white/15 bg-white/[0.04] px-2.5 py-1 text-xs text-[#e0ebf7]">{topic}</span>
+              ))}
+              {topics.length > 3 && <span className="px-1 py-1 text-xs text-[#c7d7e8]">+{topics.length - 3}</span>}
+            </div>
+          )}
+          {latestHotspot?.url && (
+            <a className="mt-3 inline-flex min-h-9 items-center text-sm font-medium text-[#bfdbfe] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white" href={latestHotspot.url} target="_blank" rel="noreferrer">
+              阅读原文
+            </a>
+          )}
+        </article>
+      </div>
+    </div>
+  );
+}
+
+function ReportsView({ briefings, topics, loading, onOpenTasks }) {
   const [sortKey, setSortKey] = useState("time");
   const [topicFilter, setTopicFilter] = useState("");
   const [sourceFilter, setSourceFilter] = useState("");
@@ -96,6 +183,10 @@ function ReportsView({ briefings }) {
       return true;
     });
   }, [briefings]);
+  const latestHotspot = useMemo(
+    () => [...allHotspots].sort((left, right) => String(right.created_at || "").localeCompare(String(left.created_at || "")))[0] || null,
+    [allHotspots],
+  );
   const today = todayKey();
   const todayCount = allHotspots.filter((item) => String(item.created_at || "").startsWith(today)).length;
   const urgentCount = allHotspots.filter((item) => item.importance === "urgent").length;
@@ -140,7 +231,7 @@ function ReportsView({ briefings }) {
     return (
       <section>
         <PageHead title="热点发现" description="近 7 天热点汇总在主题热点流中，可在筛选里选择监测主题。" />
-        <p className="text-sm text-slate-500">还没有主题分类。请先在监测任务中保存监测主题。</p>
+        <DiscoveryHero latestHotspot={latestHotspot} topics={topics} canBrowseFeed={false} loading={loading} onOpenTasks={onOpenTasks} />
       </section>
     );
   }
@@ -148,6 +239,7 @@ function ReportsView({ briefings }) {
   return (
     <section>
       <PageHead title="热点发现" description="近 7 天热点汇总在主题热点流中，可在筛选里选择监测主题。" />
+      <DiscoveryHero latestHotspot={latestHotspot} topics={topics} canBrowseFeed onOpenTasks={onOpenTasks} />
       <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[
           { label: "近7天热点", value: allHotspots.length, icon: <Lightning size={18} />, tone: "text-blue-700" },
@@ -179,7 +271,7 @@ function ReportsView({ briefings }) {
         </article>
       )}
 
-      <div className="mb-3 flex flex-col gap-3 rounded-2xl border border-blue-100 bg-white p-4">
+      <div id="hotspot-feed" className="mb-3 flex flex-col gap-3 rounded-2xl border border-blue-100 bg-white p-4">
         <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
           <div className="min-w-0">
             <h3 className="font-medium text-slate-900">主题热点流</h3>
@@ -645,7 +737,7 @@ function Badge({ children, tone = "slate" }) {
 }
 
 export default function WorkbenchApp() {
-  const [view, setView] = useState("workbench");
+  const [view, setView] = useState("reports");
   const [emailPanel, setEmailPanel] = useState("send");
   const [user, setUser] = useState(null);
   const [ready, setReady] = useState(false);
@@ -979,7 +1071,7 @@ export default function WorkbenchApp() {
     { label: "热点发现", view: "reports", icon: <Newspaper size={18} /> },
     { label: "智能体", view: "workbench", icon: <ChatCircle size={18} /> },
     { label: "检测任务", view: "tasks", icon: <ListChecks size={18} /> },
-    { label: "邮件发现", view: "notifications", icon: <Envelope size={18} /> },
+    { label: "邮件详情", view: "notifications", icon: <Envelope size={18} /> },
     { label: "发送详情", view: "notifications", panel: "send", sub: true, icon: null },
     { label: "邮件配置", view: "notifications", panel: "config", sub: true, icon: null },
     ...(user?.role === "admin"
@@ -1006,8 +1098,8 @@ export default function WorkbenchApp() {
 
   return (
     <Shell
-      brand="热点监测系统"
-      subtitle="智能监测 · 简报 · 发现"
+      brand="智讯雷达"
+      subtitle="AI 热点 · 智能监测"
       mark="智"
       fill={view === "workbench"}
       links={links}
@@ -1030,11 +1122,11 @@ export default function WorkbenchApp() {
               </button>
             </div>
           )}
-          <button type="button" className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-1 py-2 text-left hover:bg-blue-50" onClick={() => setMenuOpen((open) => !open)}>
+          <button type="button" className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-1 py-2 text-left text-white hover:bg-white/10" onClick={() => setMenuOpen((open) => !open)}>
             <Avatar user={user} />
             <span>
-              <strong className="block text-sm text-slate-900">{user?.display_name || (ready ? "未登录" : "加载中")}</strong>
-              <span className="text-xs text-slate-500">{user?.username || ""}</span>
+              <strong className="block text-sm text-white">{user?.display_name || (ready ? "未登录" : "加载中")}</strong>
+              <span className="text-xs text-[#b6c9df]">{user?.username || ""}</span>
             </span>
           </button>
         </div>
@@ -1042,20 +1134,39 @@ export default function WorkbenchApp() {
     >
       {view === "workbench" && (
         <section className="flex h-full min-h-0 flex-col">
-          <div className="shrink-0">
-            <PageHead
-              title="智能体"
-              description="输入主题后检索热点。检索过程会流式回复，主题简报由定时抓取生成。"
-              actions={
-                <div className="flex flex-wrap gap-2">
-                  {PROMPTS.map(([label, prompt]) => (
-                    <button key={label} type="button" className="h-9 cursor-pointer rounded-full border border-blue-100 bg-white px-3 text-sm text-blue-800 hover:bg-blue-50" onClick={() => runChat(prompt)}>
-                      {label}
-                    </button>
-                  ))}
+          <div className="relative isolate mb-5 shrink-0 overflow-hidden rounded-[24px] border border-[#233f60] bg-[#102a43] p-4 text-white sm:p-5 md:p-6">
+            <Spotlight className="-right-20 -top-44 opacity-40 md:-right-12 md:-top-56" fill="#60a5fa" />
+            <div className="relative z-10">
+              <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+                <div>
+                  <p className="mb-2 flex items-center gap-2 text-[11px] font-semibold tracking-[0.2em] text-[#bfdbfe]">
+                    <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-[#60a5fa]" />
+                    AI HOTSPOT RADAR · 智讯雷达
+                  </p>
+                  <h2 className="text-2xl font-semibold leading-tight tracking-tight text-white md:text-3xl">AI 热点，早一步被发现。</h2>
+                  <p className="mt-2 max-w-2xl text-sm leading-6 text-[#c7d7e8]">
+                    聚焦人工智能前沿动态，让值得阅读、值得分享的信号及时抵达。
+                  </p>
                 </div>
-              }
-            />
+                <div className="flex shrink-0 flex-wrap gap-2 text-xs">
+                  <span className="rounded-full border border-white/15 bg-white/[0.06] px-3 py-2 text-[#e0ebf7]">监测主题 <strong className="ml-1 text-[#93c5fd]">{topics.length}</strong></span>
+                  <span className="rounded-full border border-white/15 bg-white/[0.06] px-3 py-2 text-[#e0ebf7]">最近会话 <strong className="ml-1 text-[#93c5fd]">{overview.sessions?.length || 0}</strong></span>
+                </div>
+              </div>
+              <div className="mt-4 flex flex-wrap gap-2">
+                {PROMPTS.map(([label, prompt]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    disabled={running}
+                    className="min-h-10 cursor-pointer rounded-full border border-white/15 bg-white/[0.06] px-3.5 text-sm text-[#e0ebf7] transition-colors hover:border-[#93c5fd]/50 hover:bg-[#60a5fa]/15 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+                    onClick={() => runChat(prompt)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
           <div className="grid min-h-0 flex-1 grid-rows-[minmax(140px,32%)_minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(240px,32%)_minmax(0,1fr)] lg:grid-rows-1">
             <aside className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-blue-100 bg-white">
@@ -1265,7 +1376,7 @@ export default function WorkbenchApp() {
       )}
 
       {view === "reports" && (
-        <ReportsView briefings={briefings} />
+        <ReportsView briefings={briefings} topics={topics} loading={!ready} onOpenTasks={() => setView("tasks")} />
       )}
 
       {view === "notifications" && (

@@ -17,7 +17,7 @@ DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = "deepseek/deepseek-chat"
 OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
 SYSTEM_PROMPT = (
-    "你是热点监测系统里的检索助手。请用自然、简洁的中文回答。"
+    "你是智讯雷达里的人工智能热点检索助手。请用自然、简洁的中文回答。"
     "主要任务是根据用户给出的主题检索并说明热点，不要编造检索结果。"
     "用户只是打招呼时，简短回应并提示可以直接说出要查的主题。"
 )

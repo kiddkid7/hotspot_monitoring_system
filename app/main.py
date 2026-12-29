@@ -43,7 +43,7 @@ async def lifespan(_: FastAPI):
     scheduler.stop()
 
 
-app = FastAPI(title="热点监测系统", lifespan=lifespan)
+app = FastAPI(title="智讯雷达 - AI 热点信息监测系统", lifespan=lifespan)
 app.mount("/assets", StaticFiles(directory=ASSET_DIR), name="assets")
 AVATAR_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/avatars", StaticFiles(directory=AVATAR_DIR), name="avatars")
