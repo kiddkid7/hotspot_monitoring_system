@@ -976,10 +976,10 @@ export default function WorkbenchApp() {
   }
 
   const links = [
-    { label: "智能体", view: "workbench", icon: <ChatCircle size={18} /> },
-    { label: "监测任务", view: "tasks", icon: <ListChecks size={18} /> },
     { label: "热点发现", view: "reports", icon: <Newspaper size={18} /> },
-    { label: "邮件发送", view: "notifications", icon: <Envelope size={18} /> },
+    { label: "智能体", view: "workbench", icon: <ChatCircle size={18} /> },
+    { label: "检测任务", view: "tasks", icon: <ListChecks size={18} /> },
+    { label: "邮件发现", view: "notifications", icon: <Envelope size={18} /> },
     ...(user?.role === "admin"
       ? [{ label: "管理端", href: "/admin", icon: <GearSix size={18} /> }]
       : []),
