@@ -83,6 +83,25 @@ class UserSettingsRequest(BaseModel):
     notify_min_importance: str | None = None
 
 
+class MailRecordDeleteRequest(BaseModel):
+    record_ids: list[int] = Field(default_factory=list)
+
+
+class MailEmailRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=120)
+    remark: str | None = Field(default="", max_length=80)
+    smtp_host: str = Field(min_length=1, max_length=120)
+    smtp_port: int = Field(default=465, ge=1, le=65535)
+    smtp_user: str = Field(min_length=1, max_length=120)
+    smtp_password: str | None = Field(default="", max_length=200)
+    smtp_from: str | None = Field(default="", max_length=120)
+    smtp_ssl: bool = True
+
+
+class MailEmailDeleteRequest(BaseModel):
+    ids: list[int] = Field(default_factory=list)
+
+
 class SettingsRequest(BaseModel):
     smtp_host: str | None = None
     smtp_port: int | None = None
@@ -259,8 +278,90 @@ def overview(request: Request) -> dict:
         "memories": store.list_memories(),
         "hotspots": store.list_hotspots(user_id),
         "notifications": store.list_notifications(user_id),
+        "mail_deliveries": store.list_mail_deliveries(user_id),
+        "mail_emails": store.list_user_emails(user_id),
         "settings": store.public_user_settings(user_id),
     }
+
+
+@app.post("/api/me/mail-deliveries/delete")
+def delete_my_mail_deliveries(body: MailRecordDeleteRequest, request: Request) -> dict:
+    user = auth.require_user(request)
+    deleted = store.delete_mail_records(user["id"], body.record_ids)
+    return {"ok": True, "deleted": deleted}
+
+
+def _normalize_mail_email(body: MailEmailRequest, require_password: bool) -> dict:
+    email = _normalize_emails(body.email)
+    if not email or "," in email:
+        raise HTTPException(status_code=400, detail="请填写一个有效邮箱")
+    password = (body.smtp_password or "").strip()
+    if require_password and not password:
+        raise HTTPException(status_code=400, detail="请填写邮箱授权码")
+    return {
+        "email": email,
+        "remark": (body.remark or "").strip(),
+        "smtp_host": body.smtp_host.strip(),
+        "smtp_port": body.smtp_port,
+        "smtp_user": body.smtp_user.strip(),
+        "smtp_password": password,
+        "smtp_from": (body.smtp_from or email).strip(),
+        "smtp_ssl": body.smtp_ssl,
+    }
+
+
+@app.post("/api/me/mail-emails")
+def create_my_mail_email(body: MailEmailRequest, request: Request) -> dict:
+    user = auth.require_user(request)
+    try:
+        return store.create_user_email(user["id"], _normalize_mail_email(body, True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/me/mail-emails/{email_id}")
+def update_my_mail_email(email_id: int, body: MailEmailRequest, request: Request) -> dict:
+    user = auth.require_user(request)
+    if not store.get_user_email(user["id"], email_id):
+        raise HTTPException(status_code=404, detail="邮箱配置不存在")
+    try:
+        return store.update_user_email(user["id"], email_id, _normalize_mail_email(body, False))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/me/mail-emails/delete")
+def delete_my_mail_emails(body: MailEmailDeleteRequest, request: Request) -> dict:
+    user = auth.require_user(request)
+    deleted = store.delete_user_emails(user["id"], body.ids)
+    return {"ok": True, "deleted": deleted}
+
+
+@app.post("/api/me/mail-emails/{email_id}/test")
+def test_my_mail_email(email_id: int, request: Request) -> dict:
+    user = auth.require_user(request)
+    item = store.get_user_email(user["id"], email_id, include_secret=True)
+    if not item:
+        raise HTTPException(status_code=404, detail="邮箱配置不存在")
+    settings = {
+        "notify_email": item.get("email") or "",
+        "smtp_host": item.get("smtp_host") or "",
+        "smtp_port": str(item.get("smtp_port") or 465),
+        "smtp_user": item.get("smtp_user") or "",
+        "smtp_password": item.get("smtp_password") or "",
+        "smtp_from": item.get("smtp_from") or item.get("email") or "",
+        "smtp_ssl": "true" if item.get("smtp_ssl") else "false",
+    }
+    result = send_email(settings, "【热点通知】测试邮件", "这是一封测试邮件。如果你收到了，说明该邮箱已成功链接。")
+    store.create_notification(
+        title="测试邮件",
+        content=result["message"] if result.get("ok") else f"{result['message']}；收件人：{item.get('email')}",
+        channel="email",
+        status=result["status"],
+        user_id=user["id"],
+        topic="测试邮件",
+    )
+    return result
 
 
 def _apply_session_update(session_id: int, body: SessionUpdateRequest) -> dict:

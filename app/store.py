@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
@@ -125,9 +126,31 @@ def init_db() -> None:
         except Exception:
             conn.rollback()
             raise
+    _ensure_user_email_columns()
     _seed_settings()
     _seed_users()
     _migrate_sqlite_if_needed()
+
+
+def _ensure_user_email_columns() -> None:
+    columns = {row.get("Field") for row in query("SHOW COLUMNS FROM user_emails")}
+    statements = []
+    if "remark" not in columns:
+        statements.append("ADD COLUMN remark VARCHAR(80) NOT NULL DEFAULT ''")
+    if "smtp_host" not in columns:
+        statements.append("ADD COLUMN smtp_host VARCHAR(120) NOT NULL DEFAULT ''")
+    if "smtp_port" not in columns:
+        statements.append("ADD COLUMN smtp_port INT NOT NULL DEFAULT 465")
+    if "smtp_user" not in columns:
+        statements.append("ADD COLUMN smtp_user VARCHAR(120) NOT NULL DEFAULT ''")
+    if "smtp_password" not in columns:
+        statements.append("ADD COLUMN smtp_password VARCHAR(200) NOT NULL DEFAULT ''")
+    if "smtp_from" not in columns:
+        statements.append("ADD COLUMN smtp_from VARCHAR(120) NOT NULL DEFAULT ''")
+    if "smtp_ssl" not in columns:
+        statements.append("ADD COLUMN smtp_ssl TINYINT(1) NOT NULL DEFAULT 1")
+    if statements:
+        execute("ALTER TABLE user_emails " + ", ".join(statements))
 
 
 def _seed_settings() -> None:
@@ -171,13 +194,19 @@ def _replace_topics(user_id: int, raw: str | None) -> None:
 
 
 def _replace_emails(user_id: int, raw: str | None) -> None:
-    execute("DELETE FROM user_emails WHERE user_id = ?", (user_id,))
+    wanted = _parse_emails(raw)
+    existing = query("SELECT id, email FROM user_emails WHERE user_id = ?", (user_id,))
+    existing_map = {row["email"]: row["id"] for row in existing}
+    for email, email_id in existing_map.items():
+        if email not in wanted:
+            execute("DELETE FROM user_emails WHERE id = ? AND user_id = ?", (email_id, user_id))
     now = _now()
-    for email in _parse_emails(raw):
-        execute(
-            "INSERT INTO user_emails (user_id, email, created_at) VALUES (?, ?, ?)",
-            (user_id, email[:120], now),
-        )
+    for email in wanted:
+        if email not in existing_map:
+            execute(
+                "INSERT INTO user_emails (user_id, email, created_at) VALUES (?, ?, ?)",
+                (user_id, email[:120], now),
+            )
 
 
 def _seed_users() -> None:
@@ -880,6 +909,270 @@ def list_notifications(user_id: int | None = None) -> list[dict[str, Any]]:
         else:
             item["hotspots"] = []
     return items
+
+
+def _hotspot_push_count(item: dict[str, Any]) -> int:
+    title = str(item.get("title") or "")
+    match = re.search(r"发现\s*(\d+)\s*条", title)
+    if match:
+        return int(match.group(1))
+    content = str(item.get("content") or "")
+    match = re.search(r"重要热点：\s*(\d+)\s*条", content)
+    if match:
+        return int(match.group(1))
+    return 0
+
+
+def _parse_recipients(content: str | None) -> list[str]:
+    text = str(content or "").strip()
+    raw = ""
+    if text.startswith("已发送到 "):
+        raw = text[len("已发送到 ") :]
+    else:
+        match = re.search(r"收件人：\s*(.+)$", text)
+        if match:
+            raw = match.group(1)
+    emails: list[str] = []
+    for part in raw.replace("，", ",").replace("；", ",").replace(";", ",").split(","):
+        email = part.strip()
+        if email and "@" in email and email not in emails:
+            emails.append(email)
+    return emails
+
+
+def list_mail_deliveries(user_id: int) -> list[dict[str, Any]]:
+    rows = query(
+        """
+        SELECT n.id, n.session_id, n.topic, n.title, n.content, n.channel, n.status, n.created_at,
+               s.keyword, s.intent
+        FROM notifications n
+        LEFT JOIN sessions s ON s.id = n.session_id
+        WHERE n.user_id = ? AND (IFNULL(s.intent, '') = 'schedule' OR n.channel = 'email')
+        ORDER BY n.id DESC
+        LIMIT 300
+        """,
+        (user_id,),
+    )
+    groups: list[dict[str, Any]] = []
+    index: dict[Any, dict[str, Any]] = {}
+    for row in rows:
+        key = row.get("session_id") or f"n-{row['id']}"
+        if key not in index:
+            group = {
+                "session_id": row.get("session_id"),
+                "topic": row.get("topic") or row.get("keyword") or "",
+                "title": row.get("title") or "",
+                "created_at": row.get("created_at") or "",
+                "hotspot_count": 0,
+                "recipients": [],
+                "status": "skipped",
+                "message": "未发送邮件",
+                "email_id": None,
+                "record_ids": [],
+            }
+            index[key] = group
+            groups.append(group)
+        group = index[key]
+        if row.get("id") and row["id"] not in group["record_ids"]:
+            group["record_ids"].append(row["id"])
+        if row.get("topic"):
+            group["topic"] = row.get("topic")
+        elif not group["topic"] and row.get("keyword"):
+            group["topic"] = row.get("keyword")
+        if row.get("channel") == "inbox":
+            group["hotspot_count"] = _hotspot_push_count(row) or group["hotspot_count"]
+            group["title"] = row.get("title") or group["title"]
+            if row.get("created_at"):
+                group["created_at"] = row.get("created_at")
+        elif row.get("channel") == "email":
+            group["email_id"] = row.get("id")
+            group["status"] = row.get("status") or "skipped"
+            group["message"] = row.get("content") or ""
+            group["recipients"] = _parse_recipients(row.get("content"))
+            if not group["hotspot_count"]:
+                group["hotspot_count"] = _hotspot_push_count(row)
+            if row.get("created_at"):
+                group["created_at"] = row.get("created_at")
+    return groups
+
+
+def _public_user_email(row: dict[str, Any], include_secret: bool = False) -> dict[str, Any]:
+    item = {
+        "id": row.get("id"),
+        "email": row.get("email") or "",
+        "remark": row.get("remark") or "",
+        "smtp_host": row.get("smtp_host") or "",
+        "smtp_port": int(row.get("smtp_port") or 465),
+        "smtp_user": row.get("smtp_user") or "",
+        "smtp_from": row.get("smtp_from") or "",
+        "smtp_ssl": row.get("smtp_ssl") in (1, True, "1", "true"),
+        "smtp_password_set": bool(row.get("smtp_password")),
+        "created_at": row.get("created_at") or "",
+    }
+    if include_secret:
+        item["smtp_password"] = row.get("smtp_password") or ""
+    return item
+
+
+def list_user_emails(user_id: int, include_secret: bool = False) -> list[dict[str, Any]]:
+    rows = query("SELECT * FROM user_emails WHERE user_id = ? ORDER BY id ASC", (user_id,))
+    return [_public_user_email(row, include_secret) for row in rows]
+
+
+def get_user_email(user_id: int, email_id: int, include_secret: bool = False) -> dict[str, Any] | None:
+    rows = query("SELECT * FROM user_emails WHERE id = ? AND user_id = ?", (email_id, user_id))
+    return _public_user_email(rows[0], include_secret) if rows else None
+
+
+def create_user_email(user_id: int, values: dict[str, Any]) -> dict[str, Any]:
+    email = str(values.get("email") or "").strip()
+    existing = query("SELECT id FROM user_emails WHERE user_id = ? AND email = ?", (user_id, email))
+    if existing:
+        raise ValueError("这个邮箱已经添加过了")
+    email_id = execute(
+        """
+        INSERT INTO user_emails (
+          user_id, email, remark, smtp_host, smtp_port, smtp_user, smtp_password, smtp_from, smtp_ssl, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            user_id,
+            email[:120],
+            str(values.get("remark") or "").strip()[:80],
+            str(values.get("smtp_host") or "").strip()[:120],
+            int(values.get("smtp_port") or 465),
+            str(values.get("smtp_user") or "").strip()[:120],
+            str(values.get("smtp_password") or ""),
+            str(values.get("smtp_from") or email).strip()[:120],
+            1 if values.get("smtp_ssl", True) else 0,
+            _now(),
+        ),
+    )
+    item = get_user_email(user_id, email_id)
+    if not item:
+        raise ValueError("邮箱配置保存失败")
+    return item
+
+
+def update_user_email(user_id: int, email_id: int, values: dict[str, Any]) -> dict[str, Any]:
+    current = query("SELECT * FROM user_emails WHERE id = ? AND user_id = ?", (email_id, user_id))
+    if not current:
+        raise ValueError("邮箱配置不存在")
+    email = str(values.get("email") or current[0].get("email") or "").strip()
+    duplicate = query(
+        "SELECT id FROM user_emails WHERE user_id = ? AND email = ? AND id != ?",
+        (user_id, email, email_id),
+    )
+    if duplicate:
+        raise ValueError("这个邮箱已经添加过了")
+    password = values.get("smtp_password")
+    if password is None or str(password) == "":
+        password = current[0].get("smtp_password") or ""
+    execute(
+        """
+        UPDATE user_emails
+        SET email = ?, remark = ?, smtp_host = ?, smtp_port = ?, smtp_user = ?, smtp_password = ?, smtp_from = ?, smtp_ssl = ?
+        WHERE id = ? AND user_id = ?
+        """,
+        (
+            email[:120],
+            str(values.get("remark") if values.get("remark") is not None else current[0].get("remark") or "").strip()[:80],
+            str(values.get("smtp_host") if values.get("smtp_host") is not None else current[0].get("smtp_host") or "").strip()[:120],
+            int(values.get("smtp_port") or current[0].get("smtp_port") or 465),
+            str(values.get("smtp_user") if values.get("smtp_user") is not None else current[0].get("smtp_user") or "").strip()[:120],
+            str(password),
+            str(values.get("smtp_from") if values.get("smtp_from") is not None else current[0].get("smtp_from") or email).strip()[:120],
+            1 if values.get("smtp_ssl", current[0].get("smtp_ssl") in (1, True, "1", "true")) else 0,
+            email_id,
+            user_id,
+        ),
+    )
+    item = get_user_email(user_id, email_id)
+    if not item:
+        raise ValueError("邮箱配置保存失败")
+    return item
+
+
+def delete_user_emails(user_id: int, email_ids: list[int]) -> int:
+    ids = []
+    for item in email_ids:
+        try:
+            email_id = int(item)
+        except (TypeError, ValueError):
+            continue
+        if email_id not in ids:
+            ids.append(email_id)
+    if not ids:
+        return 0
+    placeholders = ",".join("?" for _ in ids)
+    rows = query(
+        f"SELECT id FROM user_emails WHERE user_id = ? AND id IN ({placeholders})",
+        (user_id, *ids),
+    )
+    allowed = [row["id"] for row in rows]
+    if not allowed:
+        return 0
+    delete_placeholders = ",".join("?" for _ in allowed)
+    execute(
+        f"DELETE FROM user_emails WHERE user_id = ? AND id IN ({delete_placeholders})",
+        (user_id, *allowed),
+    )
+    return len(allowed)
+
+
+def mail_send_settings(user_id: int) -> dict[str, str]:
+    settings = effective_settings(user_id)
+    boxes = list_user_emails(user_id, include_secret=True)
+    sender = next(
+        (
+            item
+            for item in boxes
+            if item.get("smtp_host") and item.get("smtp_user") and item.get("smtp_password")
+        ),
+        None,
+    )
+    if sender:
+        settings["smtp_host"] = sender.get("smtp_host") or ""
+        settings["smtp_port"] = str(sender.get("smtp_port") or 465)
+        settings["smtp_user"] = sender.get("smtp_user") or ""
+        settings["smtp_password"] = sender.get("smtp_password") or ""
+        settings["smtp_from"] = sender.get("smtp_from") or sender.get("email") or ""
+        settings["smtp_ssl"] = "true" if sender.get("smtp_ssl") else "false"
+    return settings
+
+
+def delete_mail_records(user_id: int, record_ids: list[int]) -> int:
+    ids = []
+    for item in record_ids:
+        try:
+            notify_id = int(item)
+        except (TypeError, ValueError):
+            continue
+        if notify_id not in ids:
+            ids.append(notify_id)
+    if not ids:
+        return 0
+    placeholders = ",".join("?" for _ in ids)
+    rows = query(
+        f"""
+        SELECT n.id
+        FROM notifications n
+        LEFT JOIN sessions s ON s.id = n.session_id
+        WHERE n.user_id = ? AND n.id IN ({placeholders})
+          AND (IFNULL(s.intent, '') = 'schedule' OR n.channel = 'email')
+        """,
+        (user_id, *ids),
+    )
+    allowed = [row["id"] for row in rows]
+    if not allowed:
+        return 0
+    delete_placeholders = ",".join("?" for _ in allowed)
+    execute(
+        f"DELETE FROM notifications WHERE user_id = ? AND id IN ({delete_placeholders})",
+        (user_id, *allowed),
+    )
+    return len(allowed)
 
 
 def list_topic_briefings(days: int = 7, user_id: int | None = None) -> list[dict[str, Any]]:

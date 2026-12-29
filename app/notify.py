@@ -97,7 +97,7 @@ def notify_hotspots(
     if user_id is None and session_id:
         session = store.query("SELECT user_id FROM sessions WHERE id = ?", (session_id,))
         user_id = session[0]["user_id"] if session else None
-    settings = store.effective_settings(user_id) if user_id else store.get_settings()
+    settings = store.mail_send_settings(user_id) if user_id else store.get_settings()
     if not _enabled(settings):
         return None
 
@@ -119,19 +119,24 @@ def notify_hotspots(
         user_id=user_id,
     )
 
-    email_result = {"ok": False, "status": "skipped", "message": "邮件通知未发送"}
-    if (settings.get("notify_email") or "").strip():
+    recipients = parse_emails(settings.get("notify_email"))
+    if recipients:
         email_result = send_email(settings, f"【热点通知】{keyword}", body)
-        store.create_notification(
-            title=title,
-            content=email_result["message"],
-            channel="email",
-            status=email_result["status"],
-            session_id=session_id,
-            topic=keyword,
-            summary=summary,
-            suggestion=suggestion,
-            user_id=user_id,
-        )
+    else:
+        email_result = {"ok": False, "status": "skipped", "message": "未配置接收邮箱"}
+    email_content = email_result["message"]
+    if recipients and "收件人：" not in email_content and not email_content.startswith("已发送到 "):
+        email_content = f"{email_content}；收件人：{', '.join(recipients)}"
+    store.create_notification(
+        title=title,
+        content=email_content,
+        channel="email",
+        status=email_result["status"],
+        session_id=session_id,
+        topic=keyword,
+        summary=summary,
+        suggestion=suggestion,
+        user_id=user_id,
+    )
 
     return {"inbox": inbox, "email": email_result, "count": len(targets)}

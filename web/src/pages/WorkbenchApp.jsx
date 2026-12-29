@@ -1,14 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Bell,
+  ArrowCounterClockwise,
   ChatCircle,
+  Clock,
+  Envelope,
+  Funnel,
   GearSix,
+  Lightning,
   ListChecks,
   Newspaper,
+  PencilSimple,
   Plus,
   SignOut,
+  Target,
   Trash,
   User,
+  Warning,
 } from "@phosphor-icons/react";
 import { BentoGrid } from "@/components/ui/bento-grid";
 import { Card, CardDescription, CardTitle } from "@/components/ui/card-hover-effect";
@@ -16,15 +23,12 @@ import { Avatar } from "@/components/Avatar";
 import { Field, PageHead, Shell, StatCard, buttonClass, ghostButtonClass, inputClass } from "@/components/Shell";
 import { apiFetch, apiJson } from "@/lib/api";
 import {
-  CHANNEL_LABEL,
   IMPORTANCE_LABEL,
   ROLE_LABEL,
   SESSION_STATUS,
   STATUS_LABEL,
-  TASK_STATUS,
   cleanText,
   countBy,
-  groupNotifications,
   parseList,
 } from "@/lib/format";
 
@@ -55,6 +59,578 @@ function Bars({ counts, labels = {} }) {
   );
 }
 
+const IMPORTANCE_RANK = { urgent: 4, high: 3, medium: 2, low: 1 };
+const SOURCE_LABEL = {
+  hackernews: "Hacker News",
+  weibo: "微博",
+  bilibili: "哔哩哔哩",
+  sogou: "搜狗",
+  bing: "必应",
+};
+
+function todayKey() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+function sourceLabel(source) {
+  return SOURCE_LABEL[source] || source || "未知来源";
+}
+
+function ReportsView({ briefings }) {
+  const [sortKey, setSortKey] = useState("time");
+  const [topicFilter, setTopicFilter] = useState("");
+  const [sourceFilter, setSourceFilter] = useState("");
+  const [importanceFilter, setImportanceFilter] = useState("");
+  const [realFilter, setRealFilter] = useState("");
+  const [filtersOpen, setFiltersOpen] = useState(true);
+  const [expandedId, setExpandedId] = useState(null);
+
+  const currentBriefing = topicFilter ? briefings.find((item) => item.topic === topicFilter) : null;
+  const allHotspots = useMemo(() => {
+    const seen = new Set();
+    return briefings.flatMap((briefing) => (briefing.hotspots || []).map((item) => ({ ...item, topic: briefing.topic }))).filter((item) => {
+      const key = item.id || item.url || `${item.topic}-${item.title}-${item.created_at}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [briefings]);
+  const today = todayKey();
+  const todayCount = allHotspots.filter((item) => String(item.created_at || "").startsWith(today)).length;
+  const urgentCount = allHotspots.filter((item) => item.importance === "urgent").length;
+  const topicHotspots = useMemo(
+    () => (topicFilter ? allHotspots.filter((item) => item.topic === topicFilter) : allHotspots),
+    [allHotspots, topicFilter],
+  );
+  const sources = [...new Set(topicHotspots.map((item) => item.source).filter(Boolean))];
+  const activeFilterCount = [topicFilter, sourceFilter, importanceFilter, realFilter].filter(Boolean).length;
+
+  const visibleHotspots = useMemo(() => {
+    let items = [...topicHotspots];
+    if (sourceFilter) items = items.filter((item) => item.source === sourceFilter);
+    if (importanceFilter) items = items.filter((item) => item.importance === importanceFilter);
+    if (realFilter !== "") items = items.filter((item) => String(Number(item.is_real)) === realFilter);
+    items.sort((left, right) => {
+      if (sortKey === "importance") {
+        return (IMPORTANCE_RANK[right.importance] || 0) - (IMPORTANCE_RANK[left.importance] || 0) || (right.relevance || 0) - (left.relevance || 0);
+      }
+      if (sortKey === "relevance") return (right.relevance || 0) - (left.relevance || 0);
+      return String(right.created_at || "").localeCompare(String(left.created_at || ""));
+    });
+    return items;
+  }, [topicHotspots, sourceFilter, importanceFilter, realFilter, sortKey]);
+
+  function resetFilters() {
+    setTopicFilter("");
+    setSourceFilter("");
+    setImportanceFilter("");
+    setRealFilter("");
+    setSortKey("time");
+    setExpandedId(null);
+  }
+
+  function selectTopic(topic) {
+    setTopicFilter(topic);
+    setSourceFilter("");
+    setExpandedId(null);
+  }
+
+  if (!briefings.length) {
+    return (
+      <section>
+        <PageHead title="热点发现" description="近 7 天热点汇总在主题热点流中，可在筛选里选择监测主题。" />
+        <p className="text-sm text-slate-500">还没有主题分类。请先在监测任务中保存监测主题。</p>
+      </section>
+    );
+  }
+
+  return (
+    <section>
+      <PageHead title="热点发现" description="近 7 天热点汇总在主题热点流中，可在筛选里选择监测主题。" />
+      <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {[
+          { label: "近7天热点", value: allHotspots.length, icon: <Lightning size={18} />, tone: "text-blue-700" },
+          { label: "今日新增", value: todayCount, icon: <Clock size={18} />, tone: "text-sky-600" },
+          { label: "紧急热点", value: urgentCount, icon: <Warning size={18} />, tone: "text-red-600" },
+          { label: "监测主题", value: briefings.length, icon: <Target size={18} />, tone: "text-emerald-600" },
+        ].map((item) => (
+          <div key={item.label} className="rounded-2xl border border-blue-100 bg-white p-4 shadow-sm">
+            <div className={`mb-3 flex items-center gap-2 text-sm ${item.tone}`}>
+              {item.icon}
+              <span>{item.label}</span>
+            </div>
+            <p className="font-mono text-3xl font-semibold text-slate-900">{item.value}</p>
+          </div>
+        ))}
+      </div>
+
+      {currentBriefing && (
+        <article className="mb-4 rounded-2xl border border-blue-100 bg-white p-5">
+          <p className="text-xs tracking-wide text-blue-700">主题热点简报</p>
+          <div className="mt-1 flex flex-col gap-1 md:flex-row md:items-end md:justify-between">
+            <h3 className="text-xl font-semibold text-slate-900">{currentBriefing.topic} 近 {currentBriefing.days || 7} 天</h3>
+            <p className="text-sm text-slate-500">{currentBriefing.updated_at || "尚未更新"} · {(currentBriefing.hotspots || []).length} 条热点</p>
+          </div>
+          <section className="mt-4 rounded-xl bg-slate-50 p-4">
+            <h4 className="font-medium">Agent 总述</h4>
+            <p className="mt-2 text-sm leading-6 text-slate-700">{currentBriefing.summary || "暂无总述。"}</p>
+          </section>
+        </article>
+      )}
+
+      <div className="mb-3 flex flex-col gap-3 rounded-2xl border border-blue-100 bg-white p-4">
+        <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+          <div className="min-w-0">
+            <h3 className="font-medium text-slate-900">主题热点流</h3>
+            <p className="text-sm text-slate-500">当前显示 {visibleHotspots.length} 条近 7 天热点，可按抓取时间、重要程度和相关性排序。</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {[
+              ["time", "最新抓取"],
+              ["importance", "重要程度"],
+              ["relevance", "相关性"],
+            ].map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className={`h-9 cursor-pointer rounded-full px-3 text-sm ${sortKey === key ? "bg-blue-700 text-white" : "border border-blue-100 bg-white text-blue-800 hover:bg-blue-50"}`}
+                onClick={() => setSortKey(key)}
+              >
+                {label}
+              </button>
+            ))}
+            <button type="button" className={`${ghostButtonClass} h-9 gap-1 px-3`} onClick={() => setFiltersOpen((open) => !open)}>
+              <Funnel size={16} /> 筛选{activeFilterCount ? ` ${activeFilterCount}` : ""}
+            </button>
+            <button type="button" className={`${ghostButtonClass} h-9 gap-1 px-3`} onClick={resetFilters}>
+              <ArrowCounterClockwise size={16} /> 重置
+            </button>
+          </div>
+        </div>
+        {filtersOpen && (
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+            <Field label="监测主题">
+              <select className={inputClass} value={topicFilter} onChange={(event) => selectTopic(event.target.value)}>
+                <option value="">全部主题</option>
+                {briefings.map((item) => <option key={item.topic} value={item.topic}>{item.topic}（{(item.hotspots || []).length}）</option>)}
+              </select>
+            </Field>
+            <Field label="来源">
+              <select className={inputClass} value={sourceFilter} onChange={(event) => setSourceFilter(event.target.value)}>
+                <option value="">全部来源</option>
+                {sources.map((source) => <option key={source} value={source}>{sourceLabel(source)}</option>)}
+              </select>
+            </Field>
+            <Field label="重要程度">
+              <select className={inputClass} value={importanceFilter} onChange={(event) => setImportanceFilter(event.target.value)}>
+                <option value="">全部程度</option>
+                {Object.entries(IMPORTANCE_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </Field>
+            <Field label="真实性">
+              <select className={inputClass} value={realFilter} onChange={(event) => setRealFilter(event.target.value)}>
+                <option value="">全部</option>
+                <option value="1">可信</option>
+                <option value="0">待核实</option>
+              </select>
+            </Field>
+          </div>
+        )}
+      </div>
+
+      <div className="flex flex-col gap-3">
+        {visibleHotspots.map((item) => {
+          const expanded = expandedId === item.id;
+          const summary = cleanText(item.summary || "");
+          return (
+            <article key={item.id || `${item.title}-${item.created_at}`} className="rounded-2xl border border-blue-100 bg-white p-4 shadow-sm">
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                <Badge tone={item.importance || "medium"}>{IMPORTANCE_LABEL[item.importance] || item.importance}</Badge>
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">{sourceLabel(item.source)}</span>
+                <span className="rounded-full bg-blue-50 px-2 py-0.5 text-xs text-blue-800">{item.topic}</span>
+                <span className={`rounded-full px-2 py-0.5 text-xs ${Number(item.is_real) ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
+                  {Number(item.is_real) ? "可信" : "待核实"}
+                </span>
+                <span className="rounded-full bg-slate-50 px-2 py-0.5 text-xs text-slate-600">相关 {item.relevance ?? "-"}</span>
+              </div>
+              <h4 className="text-base font-semibold leading-7 text-slate-900">{cleanText(item.title)}</h4>
+              {summary && (
+                <p className="mt-2 text-sm leading-6 text-slate-600">
+                  <span className="mr-2 text-xs font-medium text-blue-700">AI 摘要</span>
+                  {expanded || summary.length <= 90 ? summary : `${summary.slice(0, 90)}…`}
+                </p>
+              )}
+              <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-slate-500">
+                <span>抓取 {item.created_at || "未知时间"}</span>
+                {item.url && <a className="text-blue-700" href={item.url} target="_blank" rel="noreferrer">查看原文</a>}
+                {summary.length > 90 && (
+                  <button type="button" className="cursor-pointer text-blue-700" onClick={() => setExpandedId(expanded ? null : item.id)}>
+                    {expanded ? "收起摘要" : "展开摘要"}
+                  </button>
+                )}
+              </div>
+            </article>
+          );
+        })}
+        {!visibleHotspots.length && <p className="rounded-2xl border border-blue-100 bg-white px-4 py-6 text-sm text-slate-500">当前筛选下没有热点。可以重置筛选，或等待下一次抓取。</p>}
+      </div>
+
+      {currentBriefing && (
+        <section className="mt-4 rounded-2xl border border-amber-100 bg-amber-50 p-5">
+          <h4 className="font-medium">建议</h4>
+          <p className="mt-2 text-sm leading-6 text-slate-700">{currentBriefing.suggestion || "可维持现有监测节奏。"}</p>
+        </section>
+      )}
+    </section>
+  );
+}
+
+function deliveryKey(item) {
+  return String(item.session_id ?? item.email_id ?? item.created_at);
+}
+
+function validEmail(value) {
+  const email = value.trim();
+  return email.includes("@") && email.split("@")[1]?.includes(".");
+}
+
+const EMPTY_MAIL_FORM = {
+  email: "",
+  remark: "",
+  smtp_host: "",
+  smtp_port: 465,
+  smtp_user: "",
+  smtp_password: "",
+  smtp_from: "",
+  smtp_ssl: true,
+};
+
+function mailboxDefaults(email) {
+  const domain = email.split("@")[1]?.toLowerCase() || "";
+  if (domain === "qq.com" || domain === "foxmail.com") {
+    return { smtp_host: "smtp.qq.com", smtp_port: 465, smtp_ssl: true, smtp_user: email, smtp_from: email };
+  }
+  if (domain === "163.com") {
+    return { smtp_host: "smtp.163.com", smtp_port: 465, smtp_ssl: true, smtp_user: email, smtp_from: email };
+  }
+  if (domain === "gmail.com") {
+    return { smtp_host: "smtp.gmail.com", smtp_port: 465, smtp_ssl: true, smtp_user: email, smtp_from: email };
+  }
+  return { smtp_user: email, smtp_from: email };
+}
+
+function MailSendView({
+  deliveries,
+  mailEmails,
+  emailHint,
+  saving,
+  onSaveEmail,
+  onDeleteEmails,
+  onTestEmail,
+  onDeleteDeliveries,
+}) {
+  const [panel, setPanel] = useState("send");
+  const [selectedEmailIds, setSelectedEmailIds] = useState([]);
+  const [selectedDeliveryKeys, setSelectedDeliveryKeys] = useState([]);
+  const [dialog, setDialog] = useState(null);
+  const [form, setForm] = useState(EMPTY_MAIL_FORM);
+  const [dialogHint, setDialogHint] = useState("");
+  const showingConfig = panel === "config";
+  const allEmailsSelected = mailEmails.length > 0 && mailEmails.every((item) => selectedEmailIds.includes(item.id));
+  const allDeliveriesSelected = deliveries.length > 0 && deliveries.every((item) => selectedDeliveryKeys.includes(deliveryKey(item)));
+
+  function openCreateDialog() {
+    setForm(EMPTY_MAIL_FORM);
+    setDialogHint("");
+    setDialog({ mode: "create" });
+  }
+
+  function openEditDialog(item) {
+    setForm({
+      email: item.email || "",
+      remark: item.remark || "",
+      smtp_host: item.smtp_host || "",
+      smtp_port: item.smtp_port || 465,
+      smtp_user: item.smtp_user || item.email || "",
+      smtp_password: "",
+      smtp_from: item.smtp_from || item.email || "",
+      smtp_ssl: item.smtp_ssl !== false,
+    });
+    setDialogHint(item.smtp_password_set ? "授权码已保存，留空则不修改。" : "");
+    setDialog({ mode: "edit", id: item.id, passwordSet: Boolean(item.smtp_password_set) });
+  }
+
+  function updateForm(patch) {
+    setForm((current) => ({ ...current, ...patch }));
+  }
+
+  function applyEmailDefaults(email) {
+    const defaults = mailboxDefaults(email.trim());
+    setForm((current) => ({
+      ...current,
+      email,
+      smtp_host: current.smtp_host || defaults.smtp_host || "",
+      smtp_port: current.smtp_host ? current.smtp_port : (defaults.smtp_port || current.smtp_port),
+      smtp_ssl: current.smtp_host ? current.smtp_ssl : (defaults.smtp_ssl ?? current.smtp_ssl),
+      smtp_user: current.smtp_user || defaults.smtp_user || "",
+      smtp_from: current.smtp_from || defaults.smtp_from || "",
+    }));
+  }
+
+  async function submitMailForm(event) {
+    event.preventDefault();
+    const email = form.email.trim();
+    if (!validEmail(email)) {
+      setDialogHint("请输入有效邮箱。");
+      return;
+    }
+    if (!form.smtp_host.trim() || !form.smtp_user.trim()) {
+      setDialogHint("请填写 SMTP 服务器和账号。");
+      return;
+    }
+    if (dialog?.mode === "create" && !form.smtp_password.trim()) {
+      setDialogHint("请填写邮箱授权码。");
+      return;
+    }
+    try {
+      await onSaveEmail(dialog?.mode === "edit" ? dialog.id : null, {
+        ...form,
+        email,
+        smtp_port: Number(form.smtp_port || 465),
+      });
+      setDialog(null);
+    } catch (error) {
+      setDialogHint(error.message);
+    }
+  }
+
+  async function deleteEmails(ids) {
+    if (!ids.length) return;
+    await onDeleteEmails(ids);
+    setSelectedEmailIds((current) => current.filter((id) => !ids.includes(id)));
+  }
+
+  async function deleteSelectedDeliveries() {
+    const selected = deliveries.filter((item) => selectedDeliveryKeys.includes(deliveryKey(item)));
+    const recordIds = selected.flatMap((item) => item.record_ids || []);
+    if (!recordIds.length) return;
+    await onDeleteDeliveries(recordIds);
+    setSelectedDeliveryKeys([]);
+  }
+
+  return (
+    <section>
+      <PageHead title="邮件发送" description="查看每次定时监测推送了多少热点、发给了谁，并维护用于链接发信的邮箱配置。" />
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className={ghostButtonClass}
+            onClick={() => setPanel(showingConfig ? "send" : "config")}
+          >
+            {showingConfig ? "查看邮件发送" : "查看邮箱配置"}
+          </button>
+          {showingConfig && (
+            <button type="button" className={buttonClass} onClick={openCreateDialog}>添加邮箱配置</button>
+          )}
+        </div>
+        <button
+          type="button"
+          className={`${ghostButtonClass} gap-1 text-red-700 hover:bg-red-50`}
+          disabled={saving || (showingConfig ? !selectedEmailIds.length : !selectedDeliveryKeys.length)}
+          onClick={() => (showingConfig ? deleteEmails(selectedEmailIds) : deleteSelectedDeliveries())}
+        >
+          <Trash size={16} /> 删除所选
+        </button>
+      </div>
+
+      {showingConfig ? (
+        <div className="overflow-hidden rounded-2xl border border-blue-100 bg-white">
+          <div className="overflow-x-auto">
+            <table className="min-w-full whitespace-nowrap text-left text-sm">
+              <thead className="bg-slate-50 text-slate-500">
+                <tr>
+                  <th className="w-10 px-3 py-3 font-medium">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 cursor-pointer accent-blue-700"
+                      aria-label="全选邮箱配置"
+                      checked={allEmailsSelected}
+                      ref={(element) => {
+                        if (element) element.indeterminate = selectedEmailIds.length > 0 && !allEmailsSelected;
+                      }}
+                      onChange={() => setSelectedEmailIds(allEmailsSelected ? [] : mailEmails.map((item) => item.id))}
+                    />
+                  </th>
+                  <th className="px-3 py-3 font-medium">邮箱</th>
+                  <th className="px-3 py-3 font-medium">备注</th>
+                  <th className="px-3 py-3 font-medium">SMTP 服务器</th>
+                  <th className="px-3 py-3 font-medium">添加时间</th>
+                  <th className="px-3 py-3 font-medium">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {mailEmails.map((item) => (
+                  <tr key={item.id} className="border-t border-blue-50">
+                    <td className="px-3 py-3">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 cursor-pointer accent-blue-700"
+                        aria-label={`选择邮箱 ${item.email}`}
+                        checked={selectedEmailIds.includes(item.id)}
+                        onChange={() => setSelectedEmailIds((current) => current.includes(item.id) ? current.filter((id) => id !== item.id) : [...current, item.id])}
+                      />
+                    </td>
+                    <td className="px-3 py-3 text-slate-900">{item.email}</td>
+                    <td className="px-3 py-3 text-slate-600">{item.remark || "-"}</td>
+                    <td className="px-3 py-3 text-slate-600">{item.smtp_host || "未配置"}</td>
+                    <td className="px-3 py-3 text-slate-600">{item.created_at || "-"}</td>
+                    <td className="px-3 py-3">
+                      <div className="flex gap-2">
+                        <button type="button" className={`${ghostButtonClass} gap-1 px-3`} onClick={() => openEditDialog(item)}>
+                          <PencilSimple size={16} /> 修改
+                        </button>
+                        <button
+                          type="button"
+                          className={`${ghostButtonClass} px-3`}
+                          disabled={saving || !item.smtp_password_set}
+                          onClick={() => onTestEmail(item.id)}
+                        >
+                          测试
+                        </button>
+                        <button
+                          type="button"
+                          className={`${ghostButtonClass} gap-1 px-3 text-red-700 hover:bg-red-50`}
+                          disabled={saving}
+                          onClick={() => deleteEmails([item.id])}
+                        >
+                          <Trash size={16} /> 删除
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!mailEmails.length && <p className="px-4 py-6 text-sm text-slate-500">还没有邮箱配置。请点击添加邮箱配置，填写用于链接邮箱的详细信息。</p>}
+          </div>
+          {emailHint && <p className="border-t border-blue-50 px-4 py-3 text-sm text-slate-500">{emailHint}</p>}
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded-2xl border border-blue-100 bg-white">
+          <div className="overflow-x-auto">
+            <table className="min-w-full whitespace-nowrap text-left text-sm">
+              <thead className="bg-slate-50 text-slate-500">
+                <tr>
+                  <th className="w-10 px-3 py-3 font-medium">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 cursor-pointer accent-blue-700"
+                      aria-label="全选邮件发送记录"
+                      checked={allDeliveriesSelected}
+                      ref={(element) => {
+                        if (element) element.indeterminate = selectedDeliveryKeys.length > 0 && !allDeliveriesSelected;
+                      }}
+                      onChange={() => setSelectedDeliveryKeys(allDeliveriesSelected ? [] : deliveries.map(deliveryKey))}
+                    />
+                  </th>
+                  <th className="px-3 py-3 font-medium">发送时间</th>
+                  <th className="px-3 py-3 font-medium">监测主题</th>
+                  <th className="px-3 py-3 font-medium">推送热点</th>
+                  <th className="px-3 py-3 font-medium">收件人</th>
+                  <th className="px-3 py-3 font-medium">状态</th>
+                  <th className="px-3 py-3 font-medium">说明</th>
+                </tr>
+              </thead>
+              <tbody>
+                {deliveries.map((item) => {
+                  const key = deliveryKey(item);
+                  return (
+                    <tr key={key} className="border-t border-blue-50">
+                      <td className="px-3 py-3">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 cursor-pointer accent-blue-700"
+                          aria-label={`选择发送记录 ${item.topic || item.created_at}`}
+                          checked={selectedDeliveryKeys.includes(key)}
+                          onChange={() => setSelectedDeliveryKeys((current) => current.includes(key) ? current.filter((value) => value !== key) : [...current, key])}
+                        />
+                      </td>
+                      <td className="px-3 py-3 text-slate-600">{item.created_at || "-"}</td>
+                      <td className="px-3 py-3 text-slate-900">{item.topic || "-"}</td>
+                      <td className="px-3 py-3 font-mono text-slate-900">{item.hotspot_count ?? 0} 条</td>
+                      <td className="px-3 py-3 text-slate-700">{(item.recipients || []).length ? item.recipients.join("、") : "未发送"}</td>
+                      <td className="px-3 py-3">
+                        <Badge tone={item.status === "sent" ? "ok" : item.status === "failed" ? "fail" : "warn"}>
+                          {STATUS_LABEL[item.status] || item.status || "未发送"}
+                        </Badge>
+                      </td>
+                      <td className="max-w-[280px] truncate px-3 py-3 text-slate-500" title={item.message || ""}>{item.message || "-"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            {!deliveries.length && <p className="px-4 py-6 text-sm text-slate-500">还没有定时监测的邮件发送记录。</p>}
+          </div>
+        </div>
+      )}
+
+      {dialog && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" onClick={() => setDialog(null)}>
+          <form
+            className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-blue-100 bg-white p-5 shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+            onSubmit={submitMailForm}
+          >
+            <h3 className="text-lg font-semibold text-slate-900">{dialog.mode === "create" ? "添加邮箱配置" : "编辑邮箱配置"}</h3>
+            <p className="mt-1 text-sm text-slate-500">填写邮箱和 SMTP 信息以链接该邮箱。QQ 邮箱请使用授权码，不是 QQ 密码。</p>
+            <div className="mt-4 grid gap-3 md:grid-cols-2">
+              <Field label="邮箱">
+                <input className={inputClass} type="email" value={form.email} onChange={(event) => applyEmailDefaults(event.target.value)} />
+              </Field>
+              <Field label="备注">
+                <input className={inputClass} maxLength={80} value={form.remark} placeholder="例如 工作邮箱" onChange={(event) => updateForm({ remark: event.target.value })} />
+              </Field>
+              <Field label="SMTP 服务器">
+                <input className={inputClass} value={form.smtp_host} placeholder="smtp.qq.com" onChange={(event) => updateForm({ smtp_host: event.target.value })} />
+              </Field>
+              <Field label="SMTP 端口">
+                <input className={inputClass} type="number" value={form.smtp_port} onChange={(event) => updateForm({ smtp_port: event.target.value })} />
+              </Field>
+              <Field label="SMTP 账号">
+                <input className={inputClass} value={form.smtp_user} onChange={(event) => updateForm({ smtp_user: event.target.value })} />
+              </Field>
+              <Field label="授权码">
+                <input
+                  className={inputClass}
+                  type="password"
+                  value={form.smtp_password}
+                  placeholder={dialog.passwordSet ? "已保存，留空则不修改" : "QQ 邮箱授权码"}
+                  onChange={(event) => updateForm({ smtp_password: event.target.value })}
+                />
+              </Field>
+              <Field label="发件人">
+                <input className={inputClass} value={form.smtp_from} onChange={(event) => updateForm({ smtp_from: event.target.value })} />
+              </Field>
+              <label className="flex items-center gap-2 self-end pb-2 text-sm text-slate-700">
+                <input type="checkbox" checked={Boolean(form.smtp_ssl)} onChange={(event) => updateForm({ smtp_ssl: event.target.checked })} />
+                使用 SSL
+              </label>
+            </div>
+            {dialogHint && <p className="mt-3 text-sm text-slate-500">{dialogHint}</p>}
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" className={ghostButtonClass} onClick={() => setDialog(null)}>取消</button>
+              <button className={buttonClass} type="submit" disabled={saving}>{dialog.mode === "create" ? "保存" : "保存修改"}</button>
+            </div>
+          </form>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function Badge({ children, tone = "slate" }) {
   const tones = {
     slate: "bg-slate-100 text-slate-700",
@@ -73,7 +649,7 @@ export default function WorkbenchApp() {
   const [view, setView] = useState("workbench");
   const [user, setUser] = useState(null);
   const [ready, setReady] = useState(false);
-  const [overview, setOverview] = useState({ sessions: [], tasks: [], briefings: [], notifications: [], settings: {} });
+  const [overview, setOverview] = useState({ sessions: [], tasks: [], briefings: [], notifications: [], mail_deliveries: [], mail_emails: [], settings: {} });
   const [menuOpen, setMenuOpen] = useState(false);
   const [messages, setMessages] = useState([{ role: "agent", content: DEFAULT_GREETING }]);
   const [input, setInput] = useState("");
@@ -82,23 +658,23 @@ export default function WorkbenchApp() {
   const [keyword, setKeyword] = useState("");
   const [hotspots, setHotspots] = useState([]);
   const [showSaveTask, setShowSaveTask] = useState(false);
-  const [selectedTopic, setSelectedTopic] = useState(null);
-  const [noticeFilter, setNoticeFilter] = useState("all");
   const [profileDirty, setProfileDirty] = useState(false);
-  const [topicsDirty, setTopicsDirty] = useState(false);
   const [profileName, setProfileName] = useState("");
   const [topics, setTopics] = useState([]);
   const [topicHint, setTopicHint] = useState("");
-  const [emails, setEmails] = useState([]);
+  const [editingTopic, setEditingTopic] = useState("");
+  const [editingValue, setEditingValue] = useState("");
+  const [topicSaving, setTopicSaving] = useState(false);
+  const [selectedTopics, setSelectedTopics] = useState([]);
   const [topicInput, setTopicInput] = useState("");
-  const [emailInput, setEmailInput] = useState("");
+  const [emailHint, setEmailHint] = useState("");
+  const [emailSaving, setEmailSaving] = useState(false);
   const [notifyEnabled, setNotifyEnabled] = useState(false);
   const [notifyMin, setNotifyMin] = useState("high");
   const [profileHint, setProfileHint] = useState("");
   const chatRef = useRef(null);
 
   const briefings = overview.briefings || [];
-  const currentBriefing = briefings.find((item) => item.topic === selectedTopic) || briefings[0];
 
   async function refreshOverview() {
     const data = await apiJson("/api/overview");
@@ -108,14 +684,12 @@ export default function WorkbenchApp() {
       if (!profileDirty) setProfileName(data.user.display_name || data.user.username);
     }
     if (data.settings) {
-      if (!topicsDirty) setTopics(parseList(data.settings.schedule_keywords));
+      if (!editingTopic) setTopics(parseList(data.settings.schedule_keywords));
       if (!profileDirty) {
-        setEmails(parseList(data.settings.notify_email));
         setNotifyEnabled(Boolean(data.settings.notify_enabled));
         setNotifyMin(data.settings.notify_min_importance || "high");
       }
     }
-    if (!selectedTopic && data.briefings?.[0]) setSelectedTopic(data.briefings[0].topic);
     setReady(true);
   }
 
@@ -127,30 +701,98 @@ export default function WorkbenchApp() {
     if (chatRef.current) chatRef.current.scrollTop = chatRef.current.scrollHeight;
   }, [messages]);
 
-  function addTopic() {
-    const topic = topicInput.trim().replaceAll(",", "").replaceAll("，", "");
-    if (topic && !topics.includes(topic)) setTopics([...topics, topic]);
-    setTopicInput("");
-    setTopicsDirty(true);
+  function normalizeTopic(value) {
+    return value.trim().replaceAll(",", "").replaceAll("，", "");
   }
 
-  async function saveTopics() {
-    if (!topics.length) {
-      setTopicHint("请至少添加一个监测主题。");
-      return;
+  async function persistTopics(nextTopics, successHint) {
+    if (!nextTopics.length) {
+      setTopicHint("请至少保留一个监测主题。");
+      return false;
     }
+    setTopicSaving(true);
     try {
       const saved = await apiJson("/api/me/settings", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ schedule_keywords: topics.join(",") }),
+        body: JSON.stringify({ schedule_keywords: nextTopics.join(",") }),
       });
-      setTopicsDirty(false);
-      setTopics(parseList(saved.schedule_keywords));
-      setTopicHint("监测主题已保存，下次定时抓取会按这些主题生成简报。");
+      const savedTopics = parseList(saved.schedule_keywords);
+      setTopics(savedTopics);
+      setSelectedTopics((current) => current.filter((item) => savedTopics.includes(item)));
+      setTopicHint(successHint);
       await refreshOverview();
+      return true;
     } catch (error) {
       setTopicHint(error.message);
+      return false;
+    } finally {
+      setTopicSaving(false);
+    }
+  }
+
+  async function addTopic() {
+    const topic = normalizeTopic(topicInput);
+    if (!topic) {
+      setTopicHint("请输入监测主题。");
+      return;
+    }
+    if (topics.includes(topic)) {
+      setTopicHint("该监测主题已存在。");
+      return;
+    }
+    const saved = await persistTopics([...topics, topic], "监测主题已添加。");
+    if (saved) setTopicInput("");
+  }
+
+  function startEditTopic(topic) {
+    setEditingTopic(topic);
+    setEditingValue(topic);
+    setTopicHint("");
+  }
+
+  async function saveEditedTopic() {
+    const nextTopic = normalizeTopic(editingValue);
+    if (!nextTopic) {
+      setTopicHint("监测主题不能为空。");
+      return;
+    }
+    if (nextTopic !== editingTopic && topics.includes(nextTopic)) {
+      setTopicHint("该监测主题已存在。");
+      return;
+    }
+    const saved = await persistTopics(
+      topics.map((item) => (item === editingTopic ? nextTopic : item)),
+      "监测主题已修改。",
+    );
+    if (saved) {
+      setEditingTopic("");
+      setEditingValue("");
+    }
+  }
+
+  async function deleteSelectedTopics() {
+    const selected = topics.filter((item) => selectedTopics.includes(item));
+    if (!selected.length) return;
+    if (selected.length >= topics.length) {
+      setTopicHint("至少保留一个监测主题。");
+      return;
+    }
+    if (!window.confirm(`确定删除选中的 ${selected.length} 个监测主题吗？`)) return;
+    const saved = await persistTopics(topics.filter((item) => !selectedTopics.includes(item)), `已删除 ${selected.length} 个监测主题。`);
+    if (saved) setSelectedTopics([]);
+  }
+
+  async function deleteTopic(topic) {
+    if (topics.length === 1) {
+      setTopicHint("至少保留一个监测主题。");
+      return;
+    }
+    if (!window.confirm(`确定删除监测主题「${topic}」吗？`)) return;
+    const saved = await persistTopics(topics.filter((item) => item !== topic), "监测主题已删除。");
+    if (saved && editingTopic === topic) {
+      setEditingTopic("");
+      setEditingValue("");
     }
   }
 
@@ -262,16 +904,82 @@ export default function WorkbenchApp() {
     setSessionId(currentSession);
   }
 
-  const noticeGroups = useMemo(() => {
-    const visible = groupNotifications(overview.notifications || []).filter((group) => group.hotspots.length || group.summary);
-    return visible.filter((group) => noticeFilter === "all" || group.channels.some((item) => item.channel === noticeFilter));
-  }, [overview.notifications, noticeFilter]);
+  async function saveMailEmail(emailId, payload) {
+    setEmailSaving(true);
+    try {
+      if (emailId) {
+        await apiJson(`/api/me/mail-emails/${emailId}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        setEmailHint("邮箱配置已更新。");
+      } else {
+        await apiJson("/api/me/mail-emails", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        setEmailHint("邮箱配置已保存。");
+      }
+      await refreshOverview();
+    } finally {
+      setEmailSaving(false);
+    }
+  }
+
+  async function deleteMailEmails(ids) {
+    setEmailSaving(true);
+    try {
+      await apiJson("/api/me/mail-emails/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids }),
+      });
+      setEmailHint("邮箱配置已删除。");
+      await refreshOverview();
+    } catch (error) {
+      setEmailHint(error.message);
+    } finally {
+      setEmailSaving(false);
+    }
+  }
+
+  async function testMailEmail(emailId) {
+    setEmailSaving(true);
+    try {
+      const result = await apiJson(`/api/me/mail-emails/${emailId}/test`, { method: "POST" });
+      setEmailHint(result.message || (result.ok ? "测试邮件已发送。" : "测试邮件发送失败。"));
+      await refreshOverview();
+    } catch (error) {
+      setEmailHint(error.message);
+    } finally {
+      setEmailSaving(false);
+    }
+  }
+
+  async function deleteDeliveries(recordIds) {
+    setEmailSaving(true);
+    try {
+      await apiJson("/api/me/mail-deliveries/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ record_ids: recordIds }),
+      });
+      setEmailHint("邮件发送记录已删除。");
+      await refreshOverview();
+    } catch (error) {
+      setEmailHint(error.message);
+    } finally {
+      setEmailSaving(false);
+    }
+  }
 
   const links = [
     { label: "智能体", view: "workbench", icon: <ChatCircle size={18} /> },
     { label: "监测任务", view: "tasks", icon: <ListChecks size={18} /> },
-    { label: "简报中心", view: "reports", icon: <Newspaper size={18} /> },
-    { label: "热点发现", view: "notifications", icon: <Bell size={18} /> },
+    { label: "热点发现", view: "reports", icon: <Newspaper size={18} /> },
+    { label: "邮件发送", view: "notifications", icon: <Envelope size={18} /> },
     ...(user?.role === "admin"
       ? [{ label: "管理端", href: "/admin", icon: <GearSix size={18} /> }]
       : []),
@@ -447,34 +1155,15 @@ export default function WorkbenchApp() {
 
       {view === "tasks" && (
         <section>
-          <PageHead title="监测任务" description="在这里维护定时抓取的监测主题。智能体确认需要长期跟踪的主题后，也会沉淀到下方任务列表。" />
+          <PageHead title="监测任务" description="在这里维护定时抓取的监测主题。已保存的主题会显示在下方列表中，可修改、删除，也可勾选后统一删除。" />
           <div className="mb-4 rounded-2xl border border-blue-100 bg-white p-5">
-            <h3 className="font-medium text-slate-900">监测主题</h3>
-            <p className="mt-1 text-sm text-slate-500">这些主题会作为简报中心的分类，也可手动添加。</p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {topics.map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  className="cursor-pointer rounded-full bg-blue-50 px-3 py-1 text-sm text-blue-800"
-                  onClick={() => {
-                    if (topics.length === 1) {
-                      setTopicHint("至少保留一个监测主题。");
-                      return;
-                    }
-                    setTopics(topics.filter((topic) => topic !== item));
-                    setTopicsDirty(true);
-                  }}
-                >
-                  {item} ×
-                </button>
-              ))}
-              {!topics.length && <p className="text-sm text-slate-500">还没有监测主题。</p>}
-            </div>
+            <h3 className="font-medium text-slate-900">添加监测主题</h3>
+            <p className="mt-1 text-sm text-slate-500">这些主题会作为热点发现的分类，添加后立即保存。</p>
             <div className="mt-3 flex flex-col gap-2 md:flex-row">
               <input
                 className={`${inputClass} flex-1`}
                 value={topicInput}
+                maxLength={40}
                 placeholder="输入主题后添加，例如 开源模型"
                 onChange={(event) => setTopicInput(event.target.value)}
                 onKeyDown={(event) => {
@@ -484,139 +1173,114 @@ export default function WorkbenchApp() {
                   }
                 }}
               />
-              <button type="button" className={ghostButtonClass} onClick={addTopic}>添加</button>
-              <button type="button" className={buttonClass} onClick={saveTopics}>保存监测主题</button>
+              <button type="button" className={buttonClass} disabled={topicSaving} onClick={addTopic}>添加</button>
             </div>
             <p className="mt-3 text-sm text-slate-500">{topicHint}</p>
           </div>
           <div className="overflow-hidden rounded-2xl border border-blue-100 bg-white">
-            <div className="border-b border-blue-50 px-4 py-3">
-              <h3 className="font-medium text-slate-900">跟踪任务</h3>
+            <div className="flex items-center justify-between gap-3 border-b border-blue-50 px-4 py-3">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 cursor-pointer accent-blue-700"
+                  aria-label="全选监测主题"
+                  checked={topics.length > 0 && topics.every((item) => selectedTopics.includes(item))}
+                  ref={(element) => {
+                    if (element) element.indeterminate = selectedTopics.some((item) => topics.includes(item)) && !topics.every((item) => selectedTopics.includes(item));
+                  }}
+                  onChange={() => {
+                    const allSelected = topics.length > 0 && topics.every((item) => selectedTopics.includes(item));
+                    setSelectedTopics(allSelected ? [] : [...topics]);
+                  }}
+                />
+                <h3 className="font-medium text-slate-900">监测主题</h3>
+              </label>
+              <button type="button" className={`${ghostButtonClass} h-9 gap-1 px-3 text-red-700 hover:bg-red-50`} disabled={topicSaving || !selectedTopics.length} onClick={deleteSelectedTopics}>
+                <Trash size={16} /> 删除所选
+              </button>
             </div>
-            {(overview.tasks || []).length ? overview.tasks.map((item) => (
-              <div key={item.id} className="border-b border-blue-50 px-4 py-3 last:border-b-0">
-                <strong>{item.keyword}</strong>
-                <p className="text-sm text-slate-500">{TASK_STATUS[item.status] || item.status} · {item.created_at}</p>
+            {topics.length ? topics.map((item) => (
+              <div key={item} className="flex flex-col gap-3 border-b border-blue-50 px-4 py-3 last:border-b-0 md:flex-row md:items-center md:justify-between">
+                {editingTopic === item ? (
+                  <>
+                    <input
+                      className={`${inputClass} flex-1`}
+                      value={editingValue}
+                      maxLength={40}
+                      onChange={(event) => setEditingValue(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          saveEditedTopic();
+                        }
+                        if (event.key === "Escape") {
+                          setEditingTopic("");
+                          setEditingValue("");
+                        }
+                      }}
+                    />
+                    <div className="flex gap-2">
+                      <button type="button" className={buttonClass} disabled={topicSaving} onClick={saveEditedTopic}>保存</button>
+                      <button
+                        type="button"
+                        className={ghostButtonClass}
+                        onClick={() => {
+                          setEditingTopic("");
+                          setEditingValue("");
+                        }}
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <label className="flex min-w-0 flex-1 items-center gap-3">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 cursor-pointer accent-blue-700"
+                        aria-label={`选择监测主题 ${item}`}
+                        checked={selectedTopics.includes(item)}
+                        onChange={() => setSelectedTopics((current) => current.includes(item) ? current.filter((topic) => topic !== item) : [...current, item])}
+                      />
+                      <strong className="text-slate-900">{item}</strong>
+                    </label>
+                    <div className="flex gap-2">
+                      <button type="button" className={`${ghostButtonClass} gap-1 px-3`} onClick={() => startEditTopic(item)}>
+                        <PencilSimple size={16} /> 修改
+                      </button>
+                      <button type="button" className={`${ghostButtonClass} gap-1 px-3 text-red-700 hover:bg-red-50`} disabled={topicSaving} onClick={() => deleteTopic(item)}>
+                        <Trash size={16} /> 删除
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
-            )) : <p className="px-4 py-6 text-sm text-slate-500">还没有跟踪任务。试试发送“帮我持续关注 Claude 的最新进展”。</p>}
+            )) : <p className="px-4 py-6 text-sm text-slate-500">还没有监测主题。请先在上方添加。</p>}
           </div>
         </section>
       )}
 
       {view === "reports" && (
-        <section>
-          <PageHead title="简报中心" description="按监测主题分类。默认展示最近 7 天热点，开头是 Agent 总述，结尾是简短建议。" />
-          <div className="grid gap-4 lg:grid-cols-[240px_1fr]">
-            <div className="flex flex-col gap-2">
-              {briefings.map((item) => (
-                <button
-                  key={item.topic}
-                  type="button"
-                  className={`cursor-pointer rounded-2xl border px-4 py-3 text-left ${item.topic === (currentBriefing?.topic) ? "border-blue-300 bg-blue-50" : "border-blue-100 bg-white"}`}
-                  onClick={() => setSelectedTopic(item.topic)}
-                >
-                  <strong className="block">{item.topic}</strong>
-                  <span className="text-xs text-slate-500">近 {item.days || 7} 天 · {(item.hotspots || []).length} 条</span>
-                </button>
-              ))}
-              {!briefings.length && <p className="text-sm text-slate-500">还没有主题分类。请先在监测任务中保存监测主题。</p>}
-            </div>
-            <article className="rounded-2xl border border-blue-100 bg-white p-5">
-              {currentBriefing ? (
-                <>
-                  <p className="text-xs tracking-wide text-blue-700">主题热点简报</p>
-                  <h3 className="mt-1 text-xl font-semibold">{currentBriefing.topic} 近 {currentBriefing.days || 7} 天</h3>
-                  <p className="mt-1 text-sm text-slate-500">{currentBriefing.updated_at || "尚未更新"} · {(currentBriefing.hotspots || []).length} 条热点</p>
-                  <section className="mt-4 rounded-xl bg-slate-50 p-4">
-                    <h4 className="font-medium">Agent 总述</h4>
-                    <p className="mt-2 text-sm leading-6 text-slate-700">{currentBriefing.summary || "暂无总述。"}</p>
-                  </section>
-                  <div className="mt-4 flex flex-col gap-3">
-                    {(currentBriefing.hotspots || []).map((item, index) => (
-                      <div key={`${item.title}-${index}`} className="rounded-xl border border-blue-50 p-3">
-                        <strong>{cleanText(item.title)}</strong>
-                        <p className="mt-1 text-sm text-slate-600">{cleanText(item.summary || "")}</p>
-                        <p className="mt-2 text-xs text-slate-500">
-                          <Badge tone={item.importance || "medium"}>{IMPORTANCE_LABEL[item.importance] || item.importance}</Badge>
-                          <span className="ml-2">{item.source}</span>
-                          {item.url && <a className="ml-2 text-blue-700" href={item.url} target="_blank" rel="noreferrer">查看原文</a>}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                  <section className="mt-4 rounded-xl bg-amber-50 p-4">
-                    <h4 className="font-medium">建议</h4>
-                    <p className="mt-2 text-sm leading-6 text-slate-700">{currentBriefing.suggestion || "可维持现有监测节奏。"}</p>
-                  </section>
-                </>
-              ) : <p className="text-sm text-slate-500">还没有简报。等待后台完成一次抓取后即可查看。</p>}
-            </article>
-          </div>
-        </section>
+        <ReportsView briefings={briefings} />
       )}
 
       {view === "notifications" && (
-        <section>
-          <PageHead title="热点发现" description="只保留达到提醒门槛的内容，并附上总述、建议和原文跳转。" />
-          <div className="mb-4 flex flex-wrap gap-2">
-            {[["all", "全部"], ["inbox", "站内"], ["email", "邮件"]].map(([key, label]) => (
-              <button key={key} type="button" className={`h-9 cursor-pointer rounded-full px-3 text-sm ${noticeFilter === key ? "bg-blue-700 text-white" : "border border-blue-100 bg-white text-blue-800"}`} onClick={() => setNoticeFilter(key)}>
-                {label}
-              </button>
-            ))}
-          </div>
-          <div className="flex flex-col gap-3">
-            {noticeGroups.map((group) => {
-              const unreadInbox = group.channels.filter((item) => item.channel === "inbox" && item.status === "unread");
-              return (
-                <article key={group.key} className={`rounded-2xl border bg-white p-4 ${unreadInbox.length ? "border-blue-300" : "border-blue-100"}`}>
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <strong>{group.title}</strong>
-                      <p className="text-sm text-slate-500">{group.created_at}</p>
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      {group.channels.map((item) => (
-                        <Badge key={item.id} tone={item.status === "failed" ? "fail" : item.status === "sent" || item.status === "unread" ? "ok" : "warn"}>
-                          {CHANNEL_LABEL[item.channel] || item.channel} · {STATUS_LABEL[item.status] || item.status}
-                        </Badge>
-                      ))}
-                    </div>
-                  </div>
-                  {group.summary && <p className="mt-3 text-sm leading-6 text-slate-700">{group.summary}</p>}
-                  <ul className="mt-3 flex flex-col gap-2">
-                    {group.hotspots.slice(0, 4).map((item, index) => (
-                      <li key={`${item.title}-${index}`} className="text-sm">
-                        <Badge tone={item.importance || "high"}>{IMPORTANCE_LABEL[item.importance] || item.importance}</Badge>
-                        <span className="ml-2">{cleanText(item.title)}</span>
-                        {item.url && <a className="ml-2 text-blue-700" href={item.url} target="_blank" rel="noreferrer">查看原文</a>}
-                      </li>
-                    ))}
-                  </ul>
-                  {group.suggestion && <p className="mt-3 text-sm text-slate-600">建议：{group.suggestion}</p>}
-                  {!!unreadInbox.length && (
-                    <button
-                      type="button"
-                      className={`${ghostButtonClass} mt-3`}
-                      onClick={async () => {
-                        await Promise.all(unreadInbox.map((item) => apiFetch(`/api/notifications/${item.id}/read`, { method: "POST" })));
-                        await refreshOverview();
-                      }}
-                    >
-                      标为已读
-                    </button>
-                  )}
-                </article>
-              );
-            })}
-            {!noticeGroups.length && <p className="text-sm text-slate-500">这个分类下还没有发现内容。</p>}
-          </div>
-        </section>
+        <MailSendView
+          deliveries={overview.mail_deliveries || []}
+          mailEmails={overview.mail_emails || []}
+          emailHint={emailHint}
+          saving={emailSaving}
+          onSaveEmail={saveMailEmail}
+          onDeleteEmails={deleteMailEmails}
+          onTestEmail={testMailEmail}
+          onDeleteDeliveries={deleteDeliveries}
+        />
       )}
 
       {view === "profile" && (
         <section>
-          <PageHead title="个人信息" description="查看当前账号信息，并维护显示名称和通知设置。监测主题请到监测任务中修改。" />
+          <PageHead title="个人信息" description="查看当前账号信息，并维护显示名称和通知设置。接收邮箱请到邮件发送中修改。" />
           <div className="mb-4 flex items-center gap-4 rounded-2xl border border-blue-100 bg-white p-4">
             <label className="cursor-pointer">
               <Avatar user={user} className="h-16 w-16" />
@@ -658,18 +1322,16 @@ export default function WorkbenchApp() {
             onSubmit={async (event) => {
               event.preventDefault();
               try {
-                const saved = await apiJson("/api/me/settings", {
+                await apiJson("/api/me/settings", {
                   method: "PUT",
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({
                     display_name: profileName.trim(),
                     notify_enabled: notifyEnabled,
-                    notify_email: emails.join(","),
                     notify_min_importance: notifyMin,
                   }),
                 });
                 setProfileDirty(false);
-                setEmails(parseList(saved.notify_email));
                 setProfileHint("个人信息已保存。");
                 await refreshOverview();
               } catch (error) {
@@ -684,31 +1346,6 @@ export default function WorkbenchApp() {
               <input type="checkbox" checked={notifyEnabled} onChange={(event) => { setNotifyEnabled(event.target.checked); setProfileDirty(true); }} />
               启用热点通知
             </label>
-            <div>
-              <p className="mb-2 text-sm font-medium text-slate-700">接收邮箱</p>
-              <div className="mb-2 flex flex-wrap gap-2">
-                {emails.map((item) => (
-                  <button key={item} type="button" className="cursor-pointer rounded-full bg-blue-50 px-3 py-1 text-sm text-blue-800" onClick={() => {
-                    setEmails(emails.filter((email) => email !== item));
-                    setProfileDirty(true);
-                  }}>{item} ×</button>
-                ))}
-              </div>
-              <div className="flex gap-2">
-                <input className={`${inputClass} flex-1`} type="email" value={emailInput} placeholder="输入邮箱后添加，可添加多个" onChange={(event) => setEmailInput(event.target.value)} />
-                <button type="button" className={ghostButtonClass} onClick={() => {
-                  const email = emailInput.trim();
-                  if (!email.includes("@") || !email.split("@")[1]?.includes(".")) {
-                    setProfileHint("请输入有效邮箱。");
-                    return;
-                  }
-                  if (!emails.includes(email)) setEmails([...emails, email]);
-                  setEmailInput("");
-                  setProfileDirty(true);
-                  setProfileHint("");
-                }}>添加</button>
-              </div>
-            </div>
             <Field label="通知门槛">
               <select className={inputClass} value={notifyMin} onChange={(event) => { setNotifyMin(event.target.value); setProfileDirty(true); }}>
                 <option value="urgent">仅紧急</option>
