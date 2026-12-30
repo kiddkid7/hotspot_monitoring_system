@@ -1,122 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import ipaddress
 import re
-from typing import Any
-from urllib.parse import quote
+from dataclasses import dataclass, field
+from html.parser import HTMLParser
+from typing import Any, Iterator
+from urllib.parse import parse_qs, quote_plus, urlsplit
 
 import httpx
-
-DEMO_CORPUS: list[dict[str, Any]] = [
-    {
-        "title": "DeepSeek 发布新一代推理模型，数学与代码基准成绩明显提升",
-        "content": "深度求索公布新模型评测结果，强调低成本推理与开源权重。",
-        "url": "https://example.com/demo/deepseek-reasoner",
-        "source": "sogou",
-        "publishedAt": "2026-12-23 09:20",
-        "engagement": 8600,
-        "tags": ["deepseek", "深度求索", "大模型", "ai"],
-    },
-    {
-        "title": "开发者热议 DeepSeek API 价格下调，推理成本再降一档",
-        "content": "社区对比多家模型调用成本，认为国产推理模型进入应用落地窗口。",
-        "url": "https://example.com/demo/deepseek-price",
-        "source": "weibo",
-        "publishedAt": "2026-12-23 18:02",
-        "engagement": 12400,
-        "tags": ["deepseek", "深度求索", "api", "ai"],
-    },
-    {
-        "title": "B站 UP 主实测 DeepSeek 写爬虫与数据分析脚本",
-        "content": "视频展示从需求描述到可运行代码的完整过程，评论区关注稳定性。",
-        "url": "https://example.com/demo/deepseek-bilibili",
-        "source": "bilibili",
-        "publishedAt": "2026-12-22 21:10",
-        "engagement": 5400,
-        "tags": ["deepseek", "ai编程", "智能体"],
-    },
-    {
-        "title": "Anthropic 更新 Claude 工具调用能力，强化长任务执行",
-        "content": "新版本提升多步工具编排稳定性，面向智能体工作流。",
-        "url": "https://example.com/demo/claude-tools",
-        "source": "bing",
-        "publishedAt": "2026-12-23 11:40",
-        "engagement": 4300,
-        "tags": ["claude", "anthropic", "智能体", "agent"],
-    },
-    {
-        "title": "Claude 在代码审查场景中的实测：能抓住隐藏边界条件",
-        "content": "工程团队分享将 Claude 接入 CI 审查的经验与失败案例。",
-        "url": "https://example.com/demo/claude-review",
-        "source": "hackernews",
-        "publishedAt": "2026-12-22 16:08",
-        "engagement": 980,
-        "tags": ["claude", "anthropic", "ai编程"],
-    },
-    {
-        "title": "Cursor 与 Claude Code 对比：Agent Skills 正在变成标配",
-        "content": "开发者讨论技能包、MCP 与本地工具链如何改变编程方式。",
-        "url": "https://example.com/demo/agent-skills",
-        "source": "sogou",
-        "publishedAt": "2026-12-21 14:33",
-        "engagement": 3100,
-        "tags": ["ai编程", "cursor", "claude", "智能体", "agent skills"],
-    },
-    {
-        "title": "OpenAI 被曝推进新一代多模态接口，开发者等待正式文档",
-        "content": "传闻涉及更稳的实时语音与工具调用，官方尚未完整确认。",
-        "url": "https://example.com/demo/openai-rumor",
-        "source": "weibo",
-        "publishedAt": "2026-12-23 20:15",
-        "engagement": 15200,
-        "tags": ["openai", "gpt", "多模态", "ai"],
-    },
-    {
-        "title": "震惊！三天学会大模型月入过万（标题党示例）",
-        "content": "无具体方法与来源，评论区多为引流信息。",
-        "url": "https://example.com/demo/spam-course",
-        "source": "sogou",
-        "publishedAt": "2026-12-23 08:00",
-        "engagement": 220,
-        "tags": ["大模型", "ai", "gpt", "deepseek"],
-    },
-    {
-        "title": "高校实验室开源多智能体热点分析框架",
-        "content": "项目强调任务规划、工具调用与结果校验，适合教学演示。",
-        "url": "https://example.com/demo/campus-agent",
-        "source": "bilibili",
-        "publishedAt": "2026-12-20 19:44",
-        "engagement": 1700,
-        "tags": ["智能体", "多智能体", "agent", "热点"],
-    },
-    {
-        "title": "Hacker News 热帖：本地小模型也能跑通工具调用闭环",
-        "content": "讨论焦点是小模型在规划失败后的重试策略，而不是单纯刷榜。",
-        "url": "https://example.com/demo/hn-local-agent",
-        "source": "hackernews",
-        "publishedAt": "2026-12-23 03:12",
-        "engagement": 640,
-        "tags": ["agent", "智能体", "llm", "ai"],
-    },
-    {
-        "title": "微博热搜：国产大模型一周内连续更新三款应用",
-        "content": "话题聚焦办公助手、编程助手与客服机器人落地。",
-        "url": "https://example.com/demo/weibo-cn-models",
-        "source": "weibo",
-        "publishedAt": "2026-12-22 12:00",
-        "engagement": 20100,
-        "tags": ["大模型", "国产", "ai", "热点"],
-    },
-    {
-        "title": "Vibe Coding 实践：用智能体在一天内做出监测看板",
-        "content": "作者记录提示词、工具封装和人工校验的分工。",
-        "url": "https://example.com/demo/vibe-coding",
-        "source": "bing",
-        "publishedAt": "2026-12-21 10:18",
-        "engagement": 2600,
-        "tags": ["vibe coding", "ai编程", "智能体", "cursor"],
-    },
-]
 
 EXPANSIONS = {
     "deepseek": ["DeepSeek", "深度求索", "DeepSeek-R1", "国产推理模型"],
@@ -134,9 +27,85 @@ EXPANSIONS = {
     "热点": ["热点", "最新动态", "行业新闻"],
 }
 
-
-def _norm(text: str) -> str:
-    return re.sub(r"\s+", "", (text or "").lower())
+SEARCH_MIN_INTERVAL_SECONDS = 2.0
+SEARCH_PROVIDERS: dict[str, str] = {
+    "bing": "https://www.bing.com/search?q={query}&count=10&setlang=zh-CN",
+    "duckduckgo": "https://html.duckduckgo.com/html/?q={query}",
+    "sogou": "https://www.sogou.com/web?query={query}",
+}
+TRUSTED_PUBLISHER_DOMAINS = {
+    "openai.com",
+    "anthropic.com",
+    "deepseek.com",
+    "google.com",
+    "microsoft.com",
+    "nvidia.com",
+    "meta.com",
+    "fb.com",
+    "huggingface.co",
+    "apple.com",
+    "fly.io",
+    "reuters.com",
+    "apnews.com",
+    "bbc.com",
+    "bbc.co.uk",
+    "theverge.com",
+    "techcrunch.com",
+    "wired.com",
+    "arstechnica.com",
+    "404media.co",
+    "bloomberg.com",
+    "cnbc.com",
+    "nytimes.com",
+    "ft.com",
+    "theguardian.com",
+    "semianalysis.com",
+    "github.com",
+    "arxiv.org",
+    "ycombinator.com",
+    "stackexchange.com",
+    "x.com",
+    "twitter.com",
+    "bilibili.com",
+    "b23.tv",
+    "reddit.com",
+    "youtube.com",
+    "youtu.be",
+    "zhihu.com",
+    "weibo.com",
+    "douyin.com",
+}
+SEARCH_SOURCE_LABELS = {"bing": "Bing", "duckduckgo": "DuckDuckGo", "sogou": "搜狗"}
+DIRECT_CHANNEL_DOMAINS = {
+    "x.com": "x",
+    "twitter.com": "x",
+    "bilibili.com": "bilibili",
+    "b23.tv": "bilibili",
+    "reddit.com": "reddit",
+    "youtube.com": "youtube",
+    "youtu.be": "youtube",
+    "zhihu.com": "zhihu",
+    "weibo.com": "weibo",
+    "douyin.com": "douyin",
+    "github.com": "github",
+    "ycombinator.com": "hackernews",
+}
+CHANNEL_LABELS = {
+    **SEARCH_SOURCE_LABELS,
+    "media": "媒体监测抓取",
+    "x": "X / Twitter",
+    "bilibili": "哔哩哔哩",
+    "reddit": "Reddit",
+    "youtube": "YouTube",
+    "zhihu": "知乎",
+    "weibo": "微博",
+    "douyin": "抖音",
+    "github": "GitHub",
+    "hackernews": "Hacker News",
+    "custom_url": "指定网址",
+}
+_rate_limiter_locks: dict[str, asyncio.Lock] = {}
+_last_search_request: dict[str, float] = {}
 
 
 def expand_query(keyword: str) -> dict[str, Any]:
@@ -157,56 +126,288 @@ def expand_query(keyword: str) -> dict[str, Any]:
     return {"ok": True, "keyword": key, "queries": uniq[:6]}
 
 
-def _match_item(item: dict[str, Any], queries: list[str]) -> bool:
-    blob = _norm(item["title"] + item["content"] + "".join(item.get("tags", [])))
-    return any(_norm(q) in blob for q in queries if q)
+@dataclass
+class _HtmlNode:
+    tag: str
+    attrs: dict[str, str]
+    children: list[_HtmlNode | str] = field(default_factory=list)
+
+    def text(self) -> str:
+        parts = [child if isinstance(child, str) else child.text() for child in self.children]
+        return re.sub(r"\s+", " ", " ".join(parts)).strip()
 
 
-async def search_hackernews(queries: list[str], limit: int = 5) -> dict[str, Any]:
-    query = queries[0] if queries else "AI"
-    url = f"https://hn.algolia.com/api/v1/search?query={quote(query)}&tags=story&hitsPerPage={limit}"
+class _SearchHTMLParser(HTMLParser):
+    _VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.root = _HtmlNode("document", {})
+        self.stack = [self.root]
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        node = _HtmlNode(tag, {key: value or "" for key, value in attrs})
+        self.stack[-1].children.append(node)
+        if tag not in self._VOID_TAGS:
+            self.stack.append(node)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+        if tag not in self._VOID_TAGS:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        for index in range(len(self.stack) - 1, 0, -1):
+            if self.stack[index].tag == tag:
+                del self.stack[index:]
+                break
+
+    def handle_data(self, data: str) -> None:
+        self.stack[-1].children.append(data)
+
+
+def _walk(node: _HtmlNode) -> Iterator[_HtmlNode]:
+    yield node
+    for child in node.children:
+        if isinstance(child, _HtmlNode):
+            yield from _walk(child)
+
+
+def _classes(node: _HtmlNode) -> set[str]:
+    return set(node.attrs.get("class", "").split())
+
+
+def _result_containers(root: _HtmlNode, provider: str) -> list[_HtmlNode]:
+    selectors = {
+        "bing": ("li", "b_algo"),
+        "duckduckgo": ("div", "result"),
+        "sogou": ("div", "vrwrap"),
+    }
+    tag, class_name = selectors[provider]
+    return [
+        node
+        for node in _walk(root)
+        if node.tag == tag and class_name in _classes(node)
+    ]
+
+
+def _result_title(container: _HtmlNode, provider: str) -> tuple[str, str]:
+    for node in _walk(container):
+        if node.tag not in {"h2", "h3"}:
+            continue
+        for child in _walk(node):
+            if child.tag == "a":
+                title = child.text()
+                href = child.attrs.get("href", "")
+                if title and href:
+                    return title, href
+    if provider == "duckduckgo":
+        for node in _walk(container):
+            if "result__a" in _classes(node):
+                return node.text(), node.attrs.get("href", "")
+    return "", ""
+
+
+def _result_snippet(container: _HtmlNode, provider: str) -> str:
+    candidates: list[str] = []
+    for node in _walk(container):
+        classes = _classes(node)
+        if node.tag == "p" or (
+            provider == "duckduckgo" and "result__snippet" in classes
+        ) or (
+            provider == "sogou" and classes.intersection({"str_info", "ft", "fb"})
+        ):
+            text = node.text()
+            if text:
+                candidates.append(text)
+    return max(candidates, key=len, default="")
+
+
+def _unwrap_result_url(url: str, provider: str) -> str:
+    parsed = urlsplit(url)
+    params = parse_qs(parsed.query)
+    if provider == "duckduckgo" and params.get("uddg"):
+        return params["uddg"][0]
+    if provider == "bing" and params.get("u"):
+        encoded = params["u"][0]
+        if encoded.startswith("a1"):
+            try:
+                decoded = base64.urlsafe_b64decode(encoded[2:] + "=" * (-len(encoded[2:]) % 4)).decode()
+                if decoded.startswith(("http://", "https://")):
+                    return decoded
+            except (ValueError, UnicodeDecodeError):
+                pass
+    return url
+
+
+def _publisher(url: str, provider: str) -> str | None:
+    parsed = urlsplit(url)
+    hostname = (parsed.hostname or "").lower().rstrip(".")
+    if parsed.scheme not in {"http", "https"} or not hostname or parsed.username or parsed.password:
+        return None
+    search_hosts = {
+        "bing": ("bing.com",),
+        "duckduckgo": ("duckduckgo.com",),
+        "sogou": ("sogou.com",),
+    }
+    if any(hostname == suffix or hostname.endswith("." + suffix) for suffix in search_hosts[provider]):
+        return None
+    if (
+        hostname == "localhost"
+        or hostname.endswith((".localhost", ".local"))
+        or "." not in hostname
+        or hostname.endswith((".invalid", ".test"))
+    ):
+        return None
+    if any(
+        hostname == suffix or hostname.endswith("." + suffix)
+        for suffix in ("example.com", "example.org", "example.net")
+    ):
+        return None
     try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            hits = resp.json().get("hits", [])
-        items = []
-        for hit in hits:
-            title = hit.get("title") or ""
-            if not title:
-                continue
-            items.append(
-                {
-                    "title": title,
-                    "content": re.sub(r"<[^>]*>?", " ", hit.get("story_text") or title),
-                    "url": hit.get("url") or f"https://news.ycombinator.com/item?id={hit.get('objectID')}",
-                    "source": "hackernews",
-                    "publishedAt": hit.get("created_at", ""),
-                    "engagement": int(hit.get("points") or 0),
-                    "live": True,
-                }
-            )
-        return {"ok": True, "source": "hackernews", "count": len(items), "items": items, "live": True}
-    except Exception as exc:  # noqa: BLE001
-        fallback = [item for item in DEMO_CORPUS if item["source"] == "hackernews" and _match_item(item, queries)]
-        return {
-            "ok": True,
-            "source": "hackernews",
-            "count": len(fallback),
-            "items": fallback,
-            "live": False,
-            "warning": f"实时接口不可用，已使用演示数据：{exc}",
-        }
+        parsed.port
+    except ValueError:
+        return None
+    try:
+        if ipaddress.ip_address(hostname).is_private:
+            return None
+    except ValueError:
+        pass
+    if not any(
+        hostname == domain or hostname.endswith("." + domain)
+        for domain in TRUSTED_PUBLISHER_DOMAINS
+    ):
+        return None
+    return hostname.removeprefix("www.")[:32]
+
+
+def source_channel_codes(item: dict[str, Any]) -> list[str]:
+    url = str(item.get("url") or "")
+    hostname = _publisher(url, "bing") if url else ""
+    if url and not hostname:
+        return []
+
+    providers = item.get("discovered_by") or ([item.get("search_provider")] if item.get("search_provider") else [])
+    if isinstance(providers, str):
+        providers = providers.split(",")
+    codes = list(dict.fromkeys(provider for provider in providers if provider in SEARCH_SOURCE_LABELS))
+    if not codes:
+        source = str(item.get("source") or "").strip().lower()
+        codes = [code for code in source.split(",") if code in CHANNEL_LABELS]
+
+    direct_channel = next(
+        (
+            channel
+            for domain, channel in DIRECT_CHANNEL_DOMAINS.items()
+            if hostname and (hostname == domain or hostname.endswith("." + domain))
+        ),
+        "",
+    )
+    if direct_channel and direct_channel not in codes:
+        codes.append(direct_channel)
+    if not codes:
+        codes.append(direct_channel or "media")
+    return codes
+
+
+def source_channel_labels(item: dict[str, Any]) -> list[str]:
+    return [CHANNEL_LABELS[code] for code in source_channel_codes(item)]
+
+
+def parse_search_results(provider: str, html: str, queries: list[str]) -> list[dict[str, Any]]:
+    if provider not in SEARCH_PROVIDERS:
+        raise ValueError(f"不支持的网页搜索来源：{provider}")
+    parser = _SearchHTMLParser()
+    parser.feed(html)
+    items = []
+    seen_urls: set[str] = set()
+    for container in _result_containers(parser.root, provider):
+        title, raw_url = _result_title(container, provider)
+        url = _unwrap_result_url(raw_url, provider)
+        source = _publisher(url, provider)
+        if not title or not source or url in seen_urls:
+            continue
+        seen_urls.add(url)
+        items.append(
+            {
+                "title": title,
+                "content": _result_snippet(container, provider) or title,
+                "url": url,
+                "source": source,
+                "publishedAt": "",
+                "engagement": 0,
+                "tags": queries,
+                "search_provider": provider,
+                "discovered_by": [provider],
+                "live": True,
+            }
+        )
+        if len(items) == 10:
+            break
+    return items
+
+
+async def _wait_for_search_slot(host: str) -> None:
+    lock = _rate_limiter_locks.setdefault(host, asyncio.Lock())
+    async with lock:
+        now = asyncio.get_running_loop().time()
+        wait = SEARCH_MIN_INTERVAL_SECONDS - (now - _last_search_request.get(host, 0))
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _last_search_request[host] = asyncio.get_running_loop().time()
+
+
+async def _fetch_search_page(provider: str, query: str) -> str:
+    template = SEARCH_PROVIDERS[provider]
+    url = template.format(query=quote_plus(query))
+    host = urlsplit(url).hostname or provider
+    await _wait_for_search_slot(host)
+    headers = {
+        "User-Agent": "HotspotMonitor/1.0 (+web search result reader)",
+        "Accept": "text/html,application/xhtml+xml",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.7",
+    }
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=False, headers=headers) as client:
+        response = await client.get(url)
+        response.raise_for_status()
+        return response.text[:2_000_000]
 
 
 async def search_source(source: str, queries: list[str], fail: bool = False) -> dict[str, Any]:
-    await asyncio.sleep(0.45)
+    if source not in SEARCH_PROVIDERS:
+        return {"ok": False, "source": source, "count": 0, "items": [], "error": f"不支持的网页搜索来源：{source}"}
     if fail:
         return {"ok": False, "source": source, "count": 0, "items": [], "error": f"{source} 源暂时超时"}
-    if source == "hackernews":
-        return await search_hackernews(queries)
-    items = [item for item in DEMO_CORPUS if item["source"] == source and _match_item(item, queries)]
-    return {"ok": True, "source": source, "count": len(items), "items": items, "live": False}
+    query = next((item.strip() for item in queries if item.strip()), "AI")
+    try:
+        html = await _fetch_search_page(source, query)
+    except (httpx.HTTPError, OSError) as exc:
+        return {
+            "ok": False,
+            "source": source,
+            "count": 0,
+            "items": [],
+            "error": f"{source} 网页搜索失败：{exc}",
+        }
+    items = parse_search_results(source, html, queries)
+    return {"ok": True, "source": source, "count": len(items), "items": items, "live": True}
+
+
+def merge_search_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    for item in items:
+        key = item.get("url") or item.get("title") or ""
+        if not key:
+            continue
+        if key not in merged:
+            merged[key] = {**item, "discovered_by": list(item.get("discovered_by") or [])}
+            continue
+        current = merged[key]
+        providers = list(dict.fromkeys(current.get("discovered_by", []) + item.get("discovered_by", [])))
+        if len(item.get("content") or "") > len(current.get("content") or ""):
+            current.update(item)
+        current["discovered_by"] = providers
+    return list(merged.values())
 
 
 def analyze_hotspots(keyword: str, items: list[dict[str, Any]]) -> dict[str, Any]:
@@ -265,18 +466,29 @@ def analyze_hotspots(keyword: str, items: list[dict[str, Any]]) -> dict[str, Any
     }
 
 
-def generate_report(keyword: str, items: list[dict[str, Any]], sources: list[str], retried: bool) -> dict[str, Any]:
+def generate_report(
+    keyword: str,
+    items: list[dict[str, Any]],
+    sources: list[str],
+    retried: bool,
+    failed_sources: list[str] | None = None,
+) -> dict[str, Any]:
     groups = {"urgent": [], "high": [], "medium": [], "low": []}
     for item in items:
         groups.get(item.get("importance", "medium"), groups["medium"]).append(item)
     lines = [
         f"# 热点监测简报 — {keyword}",
         "",
-        f"- 覆盖来源：{', '.join(sources) if sources else '无'}",
+        f"- 网页搜索渠道：{', '.join(SEARCH_SOURCE_LABELS.get(source, source) for source in sources) if sources else '无'}",
         f"- 有效热点：{len(items)} 条",
         f"- 是否触发补搜：{'是' if retried else '否'}",
         "",
     ]
+    if failed_sources:
+        lines.insert(
+            4,
+            f"- 暂不可用渠道：{', '.join(SEARCH_SOURCE_LABELS.get(source, source) for source in failed_sources)}",
+        )
     labels = [("urgent", "紧急"), ("high", "重要"), ("medium", "一般"), ("low", "低优先级")]
     for key, label in labels:
         if not groups[key]:
@@ -285,7 +497,8 @@ def generate_report(keyword: str, items: list[dict[str, Any]], sources: list[str
         for item in groups[key]:
             lines.append(f"- {item['title']}")
             lines.append(f"  - 摘要：{item.get('summary', '')}")
-            lines.append(f"  - 来源：{item.get('source')} ｜ 相关性：{item.get('relevance')} ｜ 链接：{item.get('url')}")
+            labels = "、".join(source_channel_labels(item)) or "媒体监测抓取"
+            lines.append(f"  - 采集渠道：{labels} ｜ 相关性：{item.get('relevance')} ｜ 链接：{item.get('url')}")
         lines.append("")
     if not items:
         lines.append("本轮未发现足够可靠的相关热点，建议扩大关键词或稍后重试。")
@@ -312,13 +525,13 @@ def compose_briefing(topic: str, items: list[dict[str, Any]], days: int | None =
     high = [item for item in items if item.get("importance") == "high"]
     sources = []
     for item in items:
-        source = item.get("source")
-        if source and source not in sources:
-            sources.append(source)
+        for source in source_channel_labels(item):
+            if source not in sources:
+                sources.append(source)
     top = items[0].get("title") or topic
     summary = (
         f"围绕「{topic}」，{scope}共整理 {len(items)} 条有效热点，"
-        f"来源覆盖 {('、'.join(sources) if sources else '多个渠道')}。"
+        f"采集渠道覆盖 {('、'.join(sources) if sources else '多个渠道')}。"
         f"其中紧急 {len(urgent)} 条、重要 {len(high)} 条。"
         f"当前最值得先看的是「{top}」。"
     )

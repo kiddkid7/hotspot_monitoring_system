@@ -61,21 +61,148 @@ function Bars({ counts, labels = {} }) {
 }
 
 const IMPORTANCE_RANK = { urgent: 4, high: 3, medium: 2, low: 1 };
-const SOURCE_LABEL = {
-  hackernews: "Hacker News",
-  weibo: "微博",
-  bilibili: "哔哩哔哩",
+const TRUSTED_PUBLISHER_DOMAINS = new Set([
+  "openai.com", "anthropic.com", "deepseek.com", "google.com", "microsoft.com",
+  "nvidia.com", "meta.com", "fb.com", "huggingface.co", "apple.com", "fly.io",
+  "reuters.com", "apnews.com", "bbc.com", "bbc.co.uk", "theverge.com",
+  "techcrunch.com", "wired.com", "arstechnica.com", "404media.co", "bloomberg.com",
+  "cnbc.com", "nytimes.com", "ft.com", "theguardian.com", "semianalysis.com",
+  "github.com", "arxiv.org",
+  "ycombinator.com", "stackexchange.com", "x.com", "twitter.com", "bilibili.com",
+  "b23.tv", "reddit.com", "youtube.com", "youtu.be", "zhihu.com", "weibo.com",
+  "douyin.com",
+]);
+const CHANNEL_LABELS = {
+  bing: "Bing",
+  duckduckgo: "DuckDuckGo",
   sogou: "搜狗",
-  bing: "必应",
+  media: "媒体监测抓取",
+  x: "X / Twitter",
+  bilibili: "哔哩哔哩",
+  reddit: "Reddit",
+  youtube: "YouTube",
+  zhihu: "知乎",
+  weibo: "微博",
+  douyin: "抖音",
+  github: "GitHub",
+  hackernews: "Hacker News",
+  custom_url: "指定网址",
 };
+const DIRECT_CHANNEL_DOMAINS = [
+  ["x.com", "x"],
+  ["twitter.com", "x"],
+  ["bilibili.com", "bilibili"],
+  ["b23.tv", "bilibili"],
+  ["reddit.com", "reddit"],
+  ["youtube.com", "youtube"],
+  ["youtu.be", "youtube"],
+  ["zhihu.com", "zhihu"],
+  ["weibo.com", "weibo"],
+  ["douyin.com", "douyin"],
+  ["github.com", "github"],
+  ["ycombinator.com", "hackernews"],
+];
+const SEARCH_CHANNEL_HOSTS = [
+  ["bing.com", "bing"],
+  ["duckduckgo.com", "duckduckgo"],
+  ["sogou.com", "sogou"],
+];
 
 function todayKey() {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
-function sourceLabel(source) {
-  return SOURCE_LABEL[source] || source || "未知来源";
+function channelForHostname(hostname) {
+  const normalizedHost = hostname.toLowerCase().replace(/^www\./, "");
+  const directChannel = DIRECT_CHANNEL_DOMAINS.find(
+    ([domain]) => normalizedHost === domain || normalizedHost.endsWith(`.${domain}`),
+  )?.[1];
+  if (directChannel) return directChannel;
+  const searchChannel = SEARCH_CHANNEL_HOSTS.find(
+    ([domain]) => normalizedHost === domain || normalizedHost.endsWith(`.${domain}`),
+  )?.[1];
+  if (searchChannel) return searchChannel;
+  return [...TRUSTED_PUBLISHER_DOMAINS].some(
+    (domain) => normalizedHost === domain || normalizedHost.endsWith(`.${domain}`),
+  ) ? "media" : "";
+}
+
+function sourceChannels(item) {
+  const destination = getSafeExternalUrl(item.url);
+  if (item.url && (!destination || !isTrustedPublisherUrl(destination))) return [];
+
+  const sourceCodes = String(item.source || "")
+    .toLowerCase()
+    .split(",")
+    .filter((code) => Object.prototype.hasOwnProperty.call(CHANNEL_LABELS, code));
+  const hostname = destination ? new URL(destination).hostname.toLowerCase().replace(/^www\./, "") : "";
+  const directChannel = hostname
+    ? DIRECT_CHANNEL_DOMAINS.find(([domain]) => hostname === domain || hostname.endsWith(`.${domain}`))?.[1]
+    : channelForHostname(String(item.source || ""));
+  if (directChannel && !sourceCodes.includes(directChannel)) sourceCodes.push(directChannel);
+  if (!sourceCodes.length && destination) sourceCodes.push(channelForHostname(hostname) || "media");
+  return [...new Set(sourceCodes)];
+}
+
+function channelOnlyText(value) {
+  const tokens = /https?:\/\/[^\s，、；。）》]+|(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}/gi;
+  return String(value || "")
+    .replace(tokens, (token) => {
+      try {
+        const url = new URL(token.includes("://") ? token : `https://${token}`);
+        const code = channelForHostname(url.hostname.toLowerCase().replace(/^www\./, ""));
+        return CHANNEL_LABELS[code] || "";
+      } catch {
+        return "";
+      }
+    })
+    .replace(/(?:媒体监测抓取)(?:[、，]\s*媒体监测抓取)+/g, "媒体监测抓取")
+    .replace(/(?:来源|平台)覆盖/g, "采集渠道覆盖")
+    .replace(/([、，,])\s*(?=[、，,])/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function countByChannel(items) {
+  return items.reduce((counts, item) => {
+    for (const channel of sourceChannels(item)) counts[channel] = (counts[channel] || 0) + 1;
+    return counts;
+  }, {});
+}
+
+function getSafeExternalUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return "";
+  try {
+    const url = new URL(rawUrl);
+    const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
+    const reservedHosts = ["example.com", "example.org", "example.net"];
+    if (!["http:", "https:"].includes(url.protocol) || !hostname || url.username || url.password) return "";
+    if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local")) return "";
+    if (reservedHosts.some((host) => hostname === host || hostname.endsWith(`.${host}`))) return "";
+    return url.href;
+  } catch {
+    return "";
+  }
+}
+
+function isTrustedPublisherUrl(rawUrl) {
+  const destination = getSafeExternalUrl(rawUrl);
+  if (!destination) return false;
+  const hostname = new URL(destination).hostname.toLowerCase().replace(/^www\./, "");
+  return [...TRUSTED_PUBLISHER_DOMAINS].some(
+    (domain) => hostname === domain || hostname.endsWith(`.${domain}`),
+  );
+}
+
+function OriginalLink({ url, label = "查看原文", className = "" }) {
+  const destination = getSafeExternalUrl(url);
+  if (!destination) return null;
+  return (
+    <a className={className} href={destination} target="_blank" rel="noopener noreferrer">
+      {label}
+    </a>
+  );
 }
 
 function DiscoveryHero({ latestHotspot, topics, canBrowseFeed, loading, onOpenTasks }) {
@@ -154,9 +281,11 @@ function DiscoveryHero({ latestHotspot, topics, canBrowseFeed, loading, onOpenTa
             </div>
           )}
           {latestHotspot?.url && (
-            <a className="mt-3 inline-flex min-h-9 items-center text-sm font-medium text-[#bfdbfe] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white" href={latestHotspot.url} target="_blank" rel="noreferrer">
-              阅读原文
-            </a>
+            <OriginalLink
+              className="mt-3 inline-flex min-h-9 items-center text-sm font-medium text-[#bfdbfe] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              url={latestHotspot.url}
+              label="阅读原文"
+            />
           )}
         </article>
       </div>
@@ -169,6 +298,7 @@ function ReportsView({ briefings, topics, loading, onOpenTasks }) {
   const [topicFilter, setTopicFilter] = useState("");
   const [sourceFilter, setSourceFilter] = useState("");
   const [importanceFilter, setImportanceFilter] = useState("");
+  const [timeFilter, setTimeFilter] = useState("");
   const [realFilter, setRealFilter] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(true);
   const [expandedId, setExpandedId] = useState(null);
@@ -177,6 +307,7 @@ function ReportsView({ briefings, topics, loading, onOpenTasks }) {
   const allHotspots = useMemo(() => {
     const seen = new Set();
     return briefings.flatMap((briefing) => (briefing.hotspots || []).map((item) => ({ ...item, topic: briefing.topic }))).filter((item) => {
+      if (!isTrustedPublisherUrl(item.url) || !sourceChannels(item).length) return false;
       const key = item.id || item.url || `${item.topic}-${item.title}-${item.created_at}`;
       if (seen.has(key)) return false;
       seen.add(key);
@@ -194,13 +325,22 @@ function ReportsView({ briefings, topics, loading, onOpenTasks }) {
     () => (topicFilter ? allHotspots.filter((item) => item.topic === topicFilter) : allHotspots),
     [allHotspots, topicFilter],
   );
-  const sources = [...new Set(topicHotspots.map((item) => item.source).filter(Boolean))];
-  const activeFilterCount = [topicFilter, sourceFilter, importanceFilter, realFilter].filter(Boolean).length;
+  const sources = [...new Set(topicHotspots.flatMap(sourceChannels))]
+    .sort((left, right) => CHANNEL_LABELS[left].localeCompare(CHANNEL_LABELS[right], "zh-CN"));
+  const activeFilterCount = [topicFilter, sourceFilter, importanceFilter, timeFilter, realFilter].filter(Boolean).length;
 
   const visibleHotspots = useMemo(() => {
     let items = [...topicHotspots];
-    if (sourceFilter) items = items.filter((item) => item.source === sourceFilter);
+    if (sourceFilter) items = items.filter((item) => sourceChannels(item).includes(sourceFilter));
     if (importanceFilter) items = items.filter((item) => item.importance === importanceFilter);
+    if (timeFilter) {
+      const hours = Number(timeFilter);
+      const cutoff = Date.now() - hours * 60 * 60 * 1000;
+      items = items.filter((item) => {
+        const timestamp = Date.parse(String(item.created_at || "").replace(" ", "T"));
+        return Number.isFinite(timestamp) && timestamp >= cutoff;
+      });
+    }
     if (realFilter !== "") items = items.filter((item) => String(Number(item.is_real)) === realFilter);
     items.sort((left, right) => {
       if (sortKey === "importance") {
@@ -210,12 +350,13 @@ function ReportsView({ briefings, topics, loading, onOpenTasks }) {
       return String(right.created_at || "").localeCompare(String(left.created_at || ""));
     });
     return items;
-  }, [topicHotspots, sourceFilter, importanceFilter, realFilter, sortKey]);
+  }, [topicHotspots, sourceFilter, importanceFilter, timeFilter, realFilter, sortKey]);
 
   function resetFilters() {
     setTopicFilter("");
     setSourceFilter("");
     setImportanceFilter("");
+    setTimeFilter("");
     setRealFilter("");
     setSortKey("time");
     setExpandedId(null);
@@ -230,7 +371,7 @@ function ReportsView({ briefings, topics, loading, onOpenTasks }) {
   if (!briefings.length) {
     return (
       <section>
-        <PageHead title="热点发现" description="近 7 天热点汇总在主题热点流中，可在筛选里选择监测主题。" />
+        <PageHead title="热点发现" description="近 7 天热点汇总在主题热点流中，可按关键词、平台、重要程度和发现时间筛选。" />
         <DiscoveryHero latestHotspot={latestHotspot} topics={topics} canBrowseFeed={false} loading={loading} onOpenTasks={onOpenTasks} />
       </section>
     );
@@ -238,7 +379,7 @@ function ReportsView({ briefings, topics, loading, onOpenTasks }) {
 
   return (
     <section>
-      <PageHead title="热点发现" description="近 7 天热点汇总在主题热点流中，可在筛选里选择监测主题。" />
+      <PageHead title="热点发现" description="近 7 天热点汇总在主题热点流中，可按关键词、平台、重要程度和发现时间筛选。" />
       <DiscoveryHero latestHotspot={latestHotspot} topics={topics} canBrowseFeed onOpenTasks={onOpenTasks} />
       <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[
@@ -266,7 +407,7 @@ function ReportsView({ briefings, topics, loading, onOpenTasks }) {
           </div>
           <section className="mt-4 rounded-xl bg-slate-50 p-4">
             <h4 className="font-medium">Agent 总述</h4>
-            <p className="mt-2 text-sm leading-6 text-slate-700">{currentBriefing.summary || "暂无总述。"}</p>
+            <p className="mt-2 text-sm leading-6 text-slate-700">{channelOnlyText(currentBriefing.summary || "暂无总述。")}</p>
           </section>
         </article>
       )}
@@ -275,11 +416,11 @@ function ReportsView({ briefings, topics, loading, onOpenTasks }) {
         <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
           <div className="min-w-0">
             <h3 className="font-medium text-slate-900">主题热点流</h3>
-            <p className="text-sm text-slate-500">当前显示 {visibleHotspots.length} 条近 7 天热点，可按抓取时间、重要程度和相关性排序。</p>
+            <p className="text-sm text-slate-500">当前显示 {visibleHotspots.length} 条近 7 天热点，可按发现时间、重要程度和相关性排序。</p>
           </div>
           <div className="flex flex-wrap gap-2">
             {[
-              ["time", "最新抓取"],
+              ["time", "最新发现"],
               ["importance", "重要程度"],
               ["relevance", "相关性"],
             ].map(([key, label]) => (
@@ -301,23 +442,31 @@ function ReportsView({ briefings, topics, loading, onOpenTasks }) {
           </div>
         </div>
         {filtersOpen && (
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-            <Field label="监测主题">
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
+            <Field label="关键词">
               <select className={inputClass} value={topicFilter} onChange={(event) => selectTopic(event.target.value)}>
-                <option value="">全部主题</option>
+                <option value="">全部关键词</option>
                 {briefings.map((item) => <option key={item.topic} value={item.topic}>{item.topic}（{(item.hotspots || []).length}）</option>)}
               </select>
             </Field>
-            <Field label="来源">
+            <Field label="采集渠道">
               <select className={inputClass} value={sourceFilter} onChange={(event) => setSourceFilter(event.target.value)}>
-                <option value="">全部来源</option>
-                {sources.map((source) => <option key={source} value={source}>{sourceLabel(source)}</option>)}
+                <option value="">全部渠道</option>
+                {sources.map((source) => <option key={source} value={source}>{CHANNEL_LABELS[source]}</option>)}
               </select>
             </Field>
             <Field label="重要程度">
               <select className={inputClass} value={importanceFilter} onChange={(event) => setImportanceFilter(event.target.value)}>
                 <option value="">全部程度</option>
                 {Object.entries(IMPORTANCE_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </Field>
+            <Field label="时间范围">
+              <select className={inputClass} value={timeFilter} onChange={(event) => setTimeFilter(event.target.value)}>
+                <option value="">全部（近 7 天）</option>
+                <option value="1">最近 1 小时</option>
+                <option value="6">最近 6 小时</option>
+                <option value="24">最近 24 小时</option>
               </select>
             </Field>
             <Field label="真实性">
@@ -334,19 +483,21 @@ function ReportsView({ briefings, topics, loading, onOpenTasks }) {
       <div className="flex flex-col gap-3">
         {visibleHotspots.map((item) => {
           const expanded = expandedId === item.id;
-          const summary = cleanText(item.summary || "");
+          const summary = channelOnlyText(cleanText(item.summary || ""));
           return (
             <article key={item.id || `${item.title}-${item.created_at}`} className="rounded-2xl border border-blue-100 bg-white p-4 shadow-sm">
               <div className="mb-3 flex flex-wrap items-center gap-2">
                 <Badge tone={item.importance || "medium"}>{IMPORTANCE_LABEL[item.importance] || item.importance}</Badge>
-                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">{sourceLabel(item.source)}</span>
+                {sourceChannels(item).map((channel) => (
+                  <span key={channel} className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">{CHANNEL_LABELS[channel]}</span>
+                ))}
                 <span className="rounded-full bg-blue-50 px-2 py-0.5 text-xs text-blue-800">{item.topic}</span>
                 <span className={`rounded-full px-2 py-0.5 text-xs ${Number(item.is_real) ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
                   {Number(item.is_real) ? "可信" : "待核实"}
                 </span>
                 <span className="rounded-full bg-slate-50 px-2 py-0.5 text-xs text-slate-600">相关 {item.relevance ?? "-"}</span>
               </div>
-              <h4 className="text-base font-semibold leading-7 text-slate-900">{cleanText(item.title)}</h4>
+              <h4 className="text-base font-semibold leading-7 text-slate-900">{channelOnlyText(cleanText(item.title))}</h4>
               {summary && (
                 <p className="mt-2 text-sm leading-6 text-slate-600">
                   <span className="mr-2 text-xs font-medium text-blue-700">AI 摘要</span>
@@ -354,8 +505,8 @@ function ReportsView({ briefings, topics, loading, onOpenTasks }) {
                 </p>
               )}
               <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-slate-500">
-                <span>抓取 {item.created_at || "未知时间"}</span>
-                {item.url && <a className="text-blue-700" href={item.url} target="_blank" rel="noreferrer">查看原文</a>}
+                <span>发现于 {item.created_at || "未知时间"}</span>
+                <OriginalLink className="text-blue-700" url={item.url} />
                 {summary.length > 90 && (
                   <button type="button" className="cursor-pointer text-blue-700" onClick={() => setExpandedId(expanded ? null : item.id)}>
                     {expanded ? "收起摘要" : "展开摘要"}
@@ -1304,8 +1455,8 @@ export default function WorkbenchApp() {
                         <Bars counts={countBy(hotspots, "importance")} labels={IMPORTANCE_LABEL} />
                       </div>
                       <div className="rounded-2xl border border-blue-100 bg-white p-4">
-                        <h4 className="mb-3 text-sm font-medium">来源分布</h4>
-                        <Bars counts={countBy(hotspots, "source")} />
+                        <h4 className="mb-3 text-sm font-medium">采集渠道分布</h4>
+                        <Bars counts={countByChannel(hotspots)} labels={CHANNEL_LABELS} />
                       </div>
                     </div>
                     <div className="grid gap-3 md:grid-cols-2">
@@ -1313,9 +1464,11 @@ export default function WorkbenchApp() {
                         <div key={`${item.title}-${index}`} className="relative p-1">
                           <Card>
                             <Badge tone={item.importance || "medium"}>{IMPORTANCE_LABEL[item.importance] || item.importance}</Badge>
-                            <CardTitle>{cleanText(item.title)}</CardTitle>
-                            <CardDescription>{cleanText(item.summary || item.content || "")}</CardDescription>
-                            <p className="mt-3 text-xs text-slate-500">{item.source} · 相关性 {item.relevance ?? "-"}</p>
+                            <CardTitle>{channelOnlyText(cleanText(item.title))}</CardTitle>
+                            <CardDescription>{channelOnlyText(cleanText(item.summary || item.content || ""))}</CardDescription>
+                            <p className="mt-3 text-xs text-slate-500">
+                              {sourceChannels(item).map((channel) => CHANNEL_LABELS[channel]).join("、")} · 相关性 {item.relevance ?? "-"}
+                            </p>
                           </Card>
                         </div>
                       ))}

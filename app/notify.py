@@ -5,6 +5,7 @@ from email.message import EmailMessage
 from typing import Any
 
 from . import store
+from .tools import source_channel_labels
 
 IMPORTANCE_RANK = {"urgent": 0, "high": 1, "medium": 2, "low": 3}
 
@@ -33,9 +34,10 @@ def build_email_body(
     if summary:
         lines.extend(["总述：", summary, ""])
     for item in items:
+        channels = "、".join(source_channel_labels(item)) or "媒体监测抓取"
         lines.append(f"- [{item.get('importance', '')}] {item.get('title', '')}")
         lines.append(f"  摘要：{item.get('summary') or item.get('content') or ''}")
-        lines.append(f"  来源：{item.get('source', '')}  链接：{item.get('url', '')}")
+        lines.append(f"  采集渠道：{channels}  链接：{item.get('url', '')}")
         lines.append("")
     if suggestion:
         lines.extend(["建议：", suggestion])

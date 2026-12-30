@@ -709,6 +709,8 @@ def save_hotspots(
     topic: str = "",
     user_id: int | None = None,
 ) -> None:
+    from .tools import source_channel_codes
+
     if user_id is None:
         session = query("SELECT user_id FROM sessions WHERE id = ?", (session_id,))
         user_id = session[0]["user_id"] if session else None
@@ -726,7 +728,7 @@ def save_hotspots(
                 (item.get("title") or "")[:255],
                 item.get("summary", ""),
                 item.get("url", ""),
-                item.get("source", ""),
+                ",".join(source_channel_codes(item)),
                 int(item.get("relevance") or 0),
                 item.get("importance", "medium"),
                 1 if item.get("is_real", True) else 0,

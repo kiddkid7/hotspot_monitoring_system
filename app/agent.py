@@ -7,12 +7,12 @@ from typing import Any, AsyncIterator, Callable, Awaitable
 from . import llm, store
 from .logutil import get_logger, log_items
 from .notify import notify_hotspots
-from .tools import analyze_hotspots, compose_briefing, expand_query, search_source
+from .tools import analyze_hotspots, compose_briefing, expand_query, merge_search_items, search_source, source_channel_labels
 
 Emit = Callable[[dict[str, Any]], Awaitable[None]]
 logger = get_logger()
 
-SOURCE_PLAN = ["sogou", "weibo", "bilibili", "bing", "hackernews"]
+SOURCE_PLAN = ["bing", "duckduckgo", "sogou"]
 KNOWN_TOPICS = [
     "DeepSeek",
     "深度求索",
@@ -160,8 +160,8 @@ def build_followup_reply(text: str, keyword: str, items: list[dict[str, Any]]) -
     if any(word in text for word in ["第一条", "第1条", "详细"]):
         item = items[0]
         summary = item.get("summary") or item.get("title") or ""
-        source = item.get("source") or "未知来源"
-        return f"当前最靠前的一条是「{item.get('title', '')}」。来源 {source}，相关性 {item.get('relevance', '-')}。{summary}"
+        source = "、".join(source_channel_labels(item)) or "媒体监测抓取"
+        return f"当前最靠前的一条是「{item.get('title', '')}」。采集渠道 {source}，相关性 {item.get('relevance', '-')}。{summary}"
     briefing = compose_briefing(keyword or "当前主题", items)
     titles = "；".join(f"{index}. {item.get('title', '')}" for index, item in enumerate(items[:3], start=1))
     return f"{briefing['summary']} 先看这几条：{titles}。{briefing['suggestion']}"
@@ -285,7 +285,7 @@ class HotspotAgent:
             await emit({"type": "status", "text": "正在根据刚才的结果回复…"})
             current_keyword = (detail.get("session") or {}).get("keyword") or keyword
             hotspot_lines = "\n".join(
-                f"- {item.get('title', '')}｜{item.get('source', '')}｜{item.get('summary', '')}"
+                f"- {item.get('title', '')}｜{'、'.join(source_channel_labels(item))}｜{item.get('summary', '')}"
                 for item in previous_hotspots[:8]
             ) or "暂无检索结果"
             await self._finish_llm_reply(
@@ -297,9 +297,9 @@ class HotspotAgent:
             )
             return
 
-        await self._run_search(session_id, user_goal, intent, keyword, emit)
+        await self._run_search(session_id, intent, keyword, emit)
 
-    async def _run_search(self, session_id: int, user_goal: str, intent: str, keyword: str, emit: Emit) -> None:
+    async def _run_search(self, session_id: int, intent: str, keyword: str, emit: Emit) -> None:
         store.update_session(session_id, intent=intent, keyword=keyword)
         await emit({"type": "status", "text": f"正在检索「{keyword}」相关信息…"})
         await self._emit_step(session_id, "thought", "理解用户意图", f"开始检索「{keyword}」。", {"intent": intent, "keyword": keyword})
@@ -311,8 +311,6 @@ class HotspotAgent:
         collected: list[dict[str, Any]] = []
         failed_sources: list[str] = []
         used_sources: list[str] = []
-        force_fail = keyword.lower() in {"ai", "热点"} or len(keyword) <= 2
-
         for source in SOURCE_PLAN:
             await emit({"type": "status", "text": f"正在检索「{keyword}」相关信息，已查看 {len(used_sources) + len(failed_sources)} 个来源…"})
             await self._emit_step(
@@ -322,7 +320,7 @@ class HotspotAgent:
                 f"使用检索词：{', '.join(queries[:3])}",
                 {"source": source, "queries": queries[:3]},
             )
-            result = await search_source(source, queries, fail=(force_fail and source == "weibo"))
+            result = await search_source(source, queries)
             if result.get("ok"):
                 used_sources.append(source)
                 collected.extend(result.get("items") or [])
@@ -340,6 +338,7 @@ class HotspotAgent:
                 await self._emit_step(session_id, "observation", f"{source} 调用失败", result.get("error", "未知错误"), result)
 
         await emit({"type": "status", "text": "正在筛选有效热点…"})
+        collected = merge_search_items(collected)
         analysis = analyze_hotspots(keyword, collected)
         await self._emit_step(
             session_id,
@@ -348,26 +347,6 @@ class HotspotAgent:
             f"保留 {analysis['kept_count']} 条，丢弃 {analysis['dropped_count']} 条。",
             {"kept_count": analysis["kept_count"], "dropped_count": analysis["dropped_count"]},
         )
-
-        retried = False
-        need_retry = analysis["kept_count"] < 3 or bool(failed_sources)
-        if need_retry:
-            retried = True
-            await emit({"type": "status", "text": "当前结果不够完整，正在补充检索…"})
-            broader = list(dict.fromkeys(queries + ["AI", "大模型", "智能体", keyword]))
-            retry_sources = failed_sources or ["bing", "sogou"]
-            for source in retry_sources:
-                result = await search_source(source, broader, fail=False)
-                if result.get("ok"):
-                    if source not in used_sources:
-                        used_sources.append(source)
-                    collected.extend(result.get("items") or [])
-                    log_items(f"[补搜] {source}", result.get("items") or [])
-            uniq = {}
-            for item in collected:
-                uniq[item.get("url") or item.get("title")] = item
-            collected = list(uniq.values())
-            analysis = analyze_hotspots(keyword, collected)
 
         log_items(f"[筛选] {keyword}", analysis["items"])
         store.clear_session_hotspots(session_id)
@@ -392,7 +371,7 @@ class HotspotAgent:
 
         reply = build_search_reply(keyword, analysis["items"], notification)
         hotspot_lines = "\n".join(
-            f"- {item.get('title', '')}｜{item.get('source', '')}｜{item.get('importance', '')}｜{item.get('summary', '')}"
+            f"- {item.get('title', '')}｜{'、'.join(source_channel_labels(item))}｜{item.get('importance', '')}｜{item.get('summary', '')}"
             for item in analysis["items"][:8]
         ) or "本轮没有筛到可靠热点"
         await emit({"type": "status", "text": "正在整理检索结果…"})
@@ -403,7 +382,7 @@ class HotspotAgent:
             {
                 "intent": intent,
                 "keyword": keyword,
-                "retried": retried,
+                "retried": False,
                 "hotspots": analysis["items"],
                 "task": task,
                 "failed_sources": failed_sources,

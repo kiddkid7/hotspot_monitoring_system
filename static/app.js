@@ -43,6 +43,117 @@ function cleanText(text) {
     .trim();
 }
 
+function safeExternalUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return "";
+  try {
+    const url = new URL(rawUrl);
+    const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
+    const reservedHosts = ["example.com", "example.org", "example.net"];
+    if (!["http:", "https:"].includes(url.protocol) || !hostname || url.username || url.password) return "";
+    if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local")) return "";
+    if (reservedHosts.some((host) => hostname === host || hostname.endsWith(`.${host}`))) return "";
+    return url.href;
+  } catch {
+    return "";
+  }
+}
+
+const TRUSTED_PUBLISHER_DOMAINS = new Set([
+  "openai.com", "anthropic.com", "deepseek.com", "google.com", "microsoft.com",
+  "nvidia.com", "meta.com", "fb.com", "huggingface.co", "apple.com", "fly.io",
+  "reuters.com", "apnews.com", "bbc.com", "bbc.co.uk", "theverge.com",
+  "techcrunch.com", "wired.com", "arstechnica.com", "404media.co", "bloomberg.com",
+  "cnbc.com", "nytimes.com", "ft.com", "theguardian.com", "semianalysis.com",
+  "github.com", "arxiv.org",
+  "ycombinator.com", "stackexchange.com", "x.com", "twitter.com", "bilibili.com",
+  "b23.tv", "reddit.com", "youtube.com", "youtu.be", "zhihu.com", "weibo.com",
+  "douyin.com",
+]);
+
+const CHANNEL_LABELS = {
+  bing: "Bing", duckduckgo: "DuckDuckGo", sogou: "搜狗", media: "媒体监测抓取",
+  x: "X / Twitter", bilibili: "哔哩哔哩", reddit: "Reddit", youtube: "YouTube",
+  zhihu: "知乎", weibo: "微博", douyin: "抖音", github: "GitHub",
+  hackernews: "Hacker News", custom_url: "指定网址",
+};
+const DIRECT_CHANNEL_DOMAINS = [
+  ["x.com", "x"], ["twitter.com", "x"], ["bilibili.com", "bilibili"], ["b23.tv", "bilibili"],
+  ["reddit.com", "reddit"], ["youtube.com", "youtube"], ["youtu.be", "youtube"],
+  ["zhihu.com", "zhihu"], ["weibo.com", "weibo"], ["douyin.com", "douyin"],
+  ["github.com", "github"], ["ycombinator.com", "hackernews"],
+];
+const SEARCH_CHANNEL_HOSTS = [["bing.com", "bing"], ["duckduckgo.com", "duckduckgo"], ["sogou.com", "sogou"]];
+
+function channelForHostname(hostname) {
+  const normalizedHost = hostname.toLowerCase().replace(/^www\./, "");
+  const direct = DIRECT_CHANNEL_DOMAINS.find(
+    ([domain]) => normalizedHost === domain || normalizedHost.endsWith(`.${domain}`),
+  )?.[1];
+  if (direct) return direct;
+  const search = SEARCH_CHANNEL_HOSTS.find(
+    ([domain]) => normalizedHost === domain || normalizedHost.endsWith(`.${domain}`),
+  )?.[1];
+  if (search) return search;
+  return [...TRUSTED_PUBLISHER_DOMAINS].some(
+    (domain) => normalizedHost === domain || normalizedHost.endsWith(`.${domain}`),
+  ) ? "media" : "";
+}
+
+function sourceChannels(item) {
+  const destination = safeExternalUrl(item.url);
+  if (item.url && (!destination || !isTrustedPublisherUrl(destination))) return [];
+  const channels = String(item.source || "").toLowerCase().split(",")
+    .filter((code) => Object.prototype.hasOwnProperty.call(CHANNEL_LABELS, code));
+  const hostname = destination ? new URL(destination).hostname.toLowerCase().replace(/^www\./, "") : "";
+  const direct = hostname
+    ? DIRECT_CHANNEL_DOMAINS.find(([domain]) => hostname === domain || hostname.endsWith(`.${domain}`))?.[1]
+    : channelForHostname(String(item.source || ""));
+  if (direct && !channels.includes(direct)) channels.push(direct);
+  if (!channels.length && destination) channels.push(channelForHostname(hostname) || "media");
+  return [...new Set(channels)];
+}
+
+function channelOnlyText(value) {
+  const tokens = /https?:\/\/[^\s，、；。）》]+|(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}/gi;
+  return String(value || "")
+    .replace(tokens, (token) => {
+      try {
+        const url = new URL(token.includes("://") ? token : `https://${token}`);
+        const code = channelForHostname(url.hostname.toLowerCase().replace(/^www\./, ""));
+        return CHANNEL_LABELS[code] || "";
+      } catch {
+        return "";
+      }
+    })
+    .replace(/(?:媒体监测抓取)(?:[、，]\s*媒体监测抓取)+/g, "媒体监测抓取")
+    .replace(/(?:来源|平台)覆盖/g, "采集渠道覆盖")
+    .replace(/([、，,])\s*(?=[、，,])/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function isTrustedPublisherUrl(rawUrl) {
+  const destination = safeExternalUrl(rawUrl);
+  if (!destination) return false;
+  const hostname = new URL(destination).hostname.toLowerCase().replace(/^www\./, "");
+  return [...TRUSTED_PUBLISHER_DOMAINS].some(
+    (domain) => hostname === domain || hostname.endsWith(`.${domain}`),
+  );
+}
+
+function countByChannel(items) {
+  return items.reduce((counts, item) => {
+    for (const channel of sourceChannels(item)) counts[channel] = (counts[channel] || 0) + 1;
+    return counts;
+  }, {});
+}
+
+function renderOriginalLink(rawUrl, label = "查看原文") {
+  const destination = safeExternalUrl(rawUrl);
+  if (!destination) return "";
+  return `<a href="${escapeHtml(destination)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`;
+}
+
 function parseLooseItems(content) {
   const lines = String(content || "").split("\n");
   const items = [];
@@ -129,16 +240,18 @@ function renderBars(counts, labels = {}) {
 }
 
 function renderHotspotItem(item) {
+  const channels = sourceChannels(item);
+  if (!isTrustedPublisherUrl(item.url) || !channels.length) return "";
   const importance = item.importance || "medium";
-  const summary = cleanText(item.summary || item.content || "");
-  const link = item.url ? `<a href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">查看原文</a>` : "";
+  const summary = channelOnlyText(cleanText(item.summary || item.content || ""));
+  const link = renderOriginalLink(item.url);
   return `
     <article class="mini-item">
-      <strong>${escapeHtml(cleanText(item.title))}</strong>
+      <strong>${escapeHtml(channelOnlyText(cleanText(item.title)))}</strong>
       <p class="meta">${escapeHtml(summary)}</p>
       <p class="meta">
         <span class="badge ${escapeHtml(importance)}">${escapeHtml(IMPORTANCE_LABEL[importance] || importance)}</span>
-        ${escapeHtml(item.source || "")} · 相关性 ${item.relevance ?? "-"}
+        ${escapeHtml(channels.map((channel) => CHANNEL_LABELS[channel]).join("、"))} · 相关性 ${item.relevance ?? "-"}
         ${link}
       </p>
     </article>`;
@@ -163,7 +276,7 @@ function renderGroupedHotspots(items) {
 }
 
 function sourceNames(items) {
-  return [...new Set(items.map((item) => item.source).filter(Boolean))];
+  return [...new Set(items.flatMap(sourceChannels))].map((channel) => CHANNEL_LABELS[channel]);
 }
 
 function renderBriefing(briefing) {
@@ -171,7 +284,7 @@ function renderBriefing(briefing) {
   if (!briefing) {
     return `<div class="empty">还没有简报。等待后台完成一次抓取后即可查看。</div>`;
   }
-  const sources = sourceNames(items);
+  const sources = sourceNames(items.filter((item) => isTrustedPublisherUrl(item.url)));
   return `
     <article class="paper">
       <p class="paper-kicker">主题热点简报</p>
@@ -179,7 +292,7 @@ function renderBriefing(briefing) {
       <p class="paper-byline">${escapeHtml(briefing.updated_at || "尚未更新")} · ${items.length} 条热点</p>
       <section class="paper-summary">
         <h4>Agent 总述</h4>
-        <p>${escapeHtml(briefing.summary || "暂无总述。")}</p>
+        <p>${escapeHtml(channelOnlyText(briefing.summary || "暂无总述。"))}</p>
       </section>
       <div class="source-pills">
         ${sources.length ? sources.map((name) => `<span>${escapeHtml(name)}</span>`).join("") : `<span>暂无来源</span>`}
@@ -219,8 +332,9 @@ function renderReportCenter(briefings) {
 }
 
 function alertItems(items) {
-  const important = items.filter((item) => ["urgent", "high"].includes(item.importance));
-  return (important.length ? important : items).slice(0, 4);
+  const available = items.filter((item) => isTrustedPublisherUrl(item.url));
+  const important = available.filter((item) => ["urgent", "high"].includes(item.importance));
+  return (important.length ? important : available).slice(0, 4);
 }
 
 function groupNotifications(items) {
@@ -293,7 +407,7 @@ function renderInbox(notifications) {
             : "";
           const delivery = emailNote ? `<p class="meta">${escapeHtml(emailNote)}</p>` : "";
           const summary = group.summary
-            ? `<section class="mail-note"><h4>总述</h4><p>${escapeHtml(group.summary)}</p></section>`
+            ? `<section class="mail-note"><h4>总述</h4><p>${escapeHtml(channelOnlyText(group.summary))}</p></section>`
             : "";
           const suggestion = group.suggestion
             ? `<section class="mail-note"><h4>建议</h4><p>${escapeHtml(group.suggestion)}</p></section>`
@@ -315,9 +429,7 @@ function renderInbox(notifications) {
                 lines.length
                   ? `<ul class="mail-lines">${lines
                       .map((item) => {
-                        const link = item.url
-                          ? `<a href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">查看原文</a>`
-                          : "";
+                        const link = renderOriginalLink(item.url);
                         return `<li><span class="badge ${escapeHtml(item.importance || "high")}">${escapeHtml(IMPORTANCE_LABEL[item.importance] || item.importance)}</span>${escapeHtml(cleanText(item.title))} ${link}</li>`;
                       })
                       .join("")}</ul>`
@@ -337,7 +449,7 @@ function renderInbox(notifications) {
 
 function renderDashboard(title, time, items, extraMeta = "") {
   const importanceCounts = countBy(items, "importance");
-  const sourceCounts = countBy(items, "source");
+  const sourceCounts = countByChannel(items.filter((item) => isTrustedPublisherUrl(item.url)));
   return `
     <article class="dash-card">
       <div class="dash-head">
@@ -353,8 +465,8 @@ function renderDashboard(title, time, items, extraMeta = "") {
           ${renderBars(importanceCounts, IMPORTANCE_LABEL)}
         </div>
         <div class="chart">
-          <h4>来源分布</h4>
-          ${renderBars(sourceCounts)}
+          <h4>采集渠道分布</h4>
+          ${renderBars(sourceCounts, CHANNEL_LABELS)}
         </div>
       </div>
       ${items.length ? renderGroupedHotspots(items) : `<p class="meta">暂无结构化热点数据</p>`}
@@ -362,13 +474,15 @@ function renderDashboard(title, time, items, extraMeta = "") {
 }
 
 function renderHotspots(items) {
-  $("hotspotCards").innerHTML = items.map((item) => `
+  $("hotspotCards").innerHTML = items
+    .filter((item) => isTrustedPublisherUrl(item.url) && sourceChannels(item).length)
+    .map((item) => `
     <article class="card">
-      <h4>${escapeHtml(cleanText(item.title))}</h4>
-      <p>${escapeHtml(cleanText(item.summary || item.content || ""))}</p>
+      <h4>${escapeHtml(channelOnlyText(cleanText(item.title)))}</h4>
+      <p>${escapeHtml(channelOnlyText(cleanText(item.summary || item.content || "")))}</p>
       <p class="meta">
         <span class="badge ${escapeHtml(item.importance || "medium")}">${escapeHtml(IMPORTANCE_LABEL[item.importance] || item.importance)}</span>
-        ${escapeHtml(item.source)} · 相关性 ${item.relevance}
+        ${escapeHtml(sourceChannels(item).map((channel) => CHANNEL_LABELS[channel]).join("、"))} · 相关性 ${item.relevance}
       </p>
     </article>`).join("");
 }

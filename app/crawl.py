@@ -6,7 +6,7 @@ from . import store
 from .agent import SOURCE_PLAN
 from .logutil import get_logger, log_items
 from .notify import notify_hotspots
-from .tools import analyze_hotspots, expand_query, generate_report, search_source
+from .tools import analyze_hotspots, expand_query, generate_report, merge_search_items, search_source
 
 logger = get_logger()
 
@@ -23,12 +23,7 @@ def parse_keywords(raw: str | None) -> list[str]:
 
 
 def _merge_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    uniq: dict[str, dict[str, Any]] = {}
-    for item in items:
-        key = item.get("url") or item.get("title") or ""
-        if key:
-            uniq[key] = item
-    return list(uniq.values())
+    return merge_search_items(items)
 
 
 async def crawl_keyword(keyword: str) -> dict[str, Any]:
@@ -36,6 +31,7 @@ async def crawl_keyword(keyword: str) -> dict[str, Any]:
     logger.info("[抓取] 主题=%s  检索词=%s", keyword, "、".join(queries[:4]))
     collected: list[dict[str, Any]] = []
     used_sources: list[str] = []
+    failed_sources: list[str] = []
     for source in SOURCE_PLAN:
         result = await search_source(source, queries, fail=False)
         if result.get("ok"):
@@ -44,12 +40,14 @@ async def crawl_keyword(keyword: str) -> dict[str, Any]:
             collected.extend(items)
             log_items(f"[抓取] {keyword} / {source}", items)
         else:
+            failed_sources.append(source)
             logger.info("[抓取] %s / %s 失败：%s", keyword, source, result.get("error") or "未知错误")
     analysis = analyze_hotspots(keyword, _merge_items(collected))
     log_items(f"[抓取] {keyword} 筛选后", analysis["items"])
     return {
         "keyword": keyword,
         "used_sources": used_sources,
+        "failed_sources": failed_sources,
         "items": analysis["items"],
     }
 
@@ -83,7 +81,13 @@ async def run_user_crawl(user: dict[str, Any], trigger_type: str = "schedule") -
                 if not item.get("url") or item.get("url") not in seen_urls
             ]
             report_items = fresh_items or items
-            report = generate_report(keyword, report_items, result["used_sources"], retried=False)
+            report = generate_report(
+                keyword,
+                report_items,
+                result["used_sources"],
+                retried=False,
+                failed_sources=result["failed_sources"],
+            )
             store.save_report(
                 session_id,
                 "定时抓取 · " + report["title"],

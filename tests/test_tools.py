@@ -1,0 +1,226 @@
+import asyncio
+import unittest
+from unittest.mock import AsyncMock, patch
+from urllib.parse import quote
+
+from app import store, tools
+
+
+class ParseSearchResultsTests(unittest.TestCase):
+    def test_parses_bing_result_and_uses_publisher_domain(self):
+        html = """
+        <li class="b_algo">
+          <h2><a href="https://deepseek.com/news">DeepSeek 新模型发布</a></h2>
+          <div class="b_caption"><p>介绍模型能力与开源计划。</p></div>
+        </li>
+        """
+
+        items = tools.parse_search_results("bing", html, ["DeepSeek"])
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["source"], "deepseek.com")
+        self.assertEqual(items[0]["content"], "介绍模型能力与开源计划。")
+        self.assertEqual(items[0]["search_provider"], "bing")
+        self.assertTrue(items[0]["live"])
+
+    def test_unwraps_duckduckgo_redirect_and_rejects_search_engine_urls(self):
+        target = "https://techcrunch.com/ai-news"
+        html = f"""
+        <div class="result">
+          <a class="result__a" href="/l/?uddg={quote(target, safe='')}">AI 行业动态</a>
+          <a class="result__snippet">行业观察摘要</a>
+        </div>
+        <div class="result">
+          <a class="result__a" href="https://duckduckgo.com/about">About DuckDuckGo</a>
+        </div>
+        """
+
+        items = tools.parse_search_results("duckduckgo", html, ["AI"])
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["url"], target)
+        self.assertEqual(items[0]["source"], "techcrunch.com")
+        self.assertEqual(items[0]["content"], "行业观察摘要")
+
+    def test_parses_sogou_result_and_skips_opaque_redirects(self):
+        html = """
+        <div class="vrwrap">
+          <h3><a href="https://www.bilibili.com/video/BV123">大模型行业观察</a></h3>
+          <p class="str_info">来自发布方的搜索结果摘要</p>
+        </div>
+        <div class="vrwrap">
+          <h3><a href="https://www.sogou.com/link?url=opaque">站内跳转</a></h3>
+        </div>
+        """
+
+        items = tools.parse_search_results("sogou", html, ["大模型"])
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["source"], "bilibili.com")
+        self.assertEqual(items[0]["content"], "来自发布方的搜索结果摘要")
+
+    def test_rejects_reserved_example_domains(self):
+        html = """
+        <li class="b_algo">
+          <h2><a href="https://example.com/demo/deepseek">DeepSeek 热点</a></h2>
+          <p>演示占位数据</p>
+        </li>
+        """
+
+        self.assertEqual(tools.parse_search_results("bing", html, ["DeepSeek"]), [])
+
+    def test_rejects_untrusted_personal_blog_domains(self):
+        html = """
+        <li class="b_algo">
+          <h2><a href="https://theshamblog.com/ai-story">AI 行业观点</a></h2>
+          <p>个人博客内容</p>
+        </li>
+        """
+
+        self.assertEqual(tools.parse_search_results("bing", html, ["AI"]), [])
+
+    def test_source_channels_use_crawlers_and_direct_social_platforms(self):
+        item = {
+            "url": "https://twitter.com/example/status/1",
+            "source": "twitter.com",
+            "discovered_by": ["bing", "sogou"],
+        }
+        self.assertEqual(tools.source_channel_codes(item), ["bing", "sogou", "x"])
+        self.assertEqual(tools.source_channel_labels(item), ["Bing", "搜狗", "X / Twitter"])
+        self.assertEqual(
+            tools.source_channel_codes({"url": "https://fly.io/blog/article", "source": "fly.io"}),
+            ["media"],
+        )
+        self.assertEqual(
+            tools.source_channel_codes(
+                {"url": "https://theshamblog.com/story", "source": "github.com"}
+            ),
+            [],
+        )
+
+    @patch("app.store.execute")
+    def test_save_hotspots_persists_channel_codes(self, execute):
+        store.save_hotspots(
+            session_id=7,
+            user_id=3,
+            items=[
+                {
+                    "title": "Social update",
+                    "url": "https://x.com/example/status/1",
+                    "source": "x.com",
+                    "discovered_by": ["bing", "sogou"],
+                }
+            ],
+        )
+
+        self.assertEqual(execute.call_args.args[1][5], "bing,sogou,x")
+
+    def test_briefing_uses_acquisition_channels_instead_of_publisher_domains(self):
+        briefing = tools.compose_briefing(
+            "AI",
+            [
+                {
+                    "title": "AI news",
+                    "url": "https://news.ycombinator.com/item?id=1",
+                    "source": "news.ycombinator.com",
+                    "importance": "high",
+                },
+                {
+                    "title": "AI update",
+                    "url": "https://about.fb.com/news/",
+                    "source": "about.fb.com",
+                    "importance": "medium",
+                },
+            ],
+        )
+
+        self.assertIn("Hacker News、媒体监测抓取", briefing["summary"])
+        self.assertNotIn("ycombinator.com", briefing["summary"])
+        self.assertNotIn("about.fb.com", briefing["summary"])
+
+    def test_merges_same_article_and_preserves_discovery_providers(self):
+        items = tools.merge_search_items(
+            [
+                {
+                    "url": "https://example.com/story",
+                    "title": "行业动态",
+                    "content": "短摘要",
+                    "search_provider": "bing",
+                    "discovered_by": ["bing"],
+                },
+                {
+                    "url": "https://example.com/story",
+                    "title": "行业动态",
+                    "content": "更完整的搜索结果摘要",
+                    "search_provider": "sogou",
+                    "discovered_by": ["sogou"],
+                },
+            ]
+        )
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["content"], "更完整的搜索结果摘要")
+        self.assertEqual(items[0]["discovered_by"], ["bing", "sogou"])
+
+    def test_report_identifies_unavailable_search_channels(self):
+        report = tools.generate_report(
+            "AI",
+            [],
+            ["bing", "duckduckgo"],
+            retried=False,
+            failed_sources=["sogou"],
+        )
+
+        self.assertIn("网页搜索渠道：Bing, DuckDuckGo", report["content"])
+        self.assertIn("暂不可用渠道：搜狗", report["content"])
+
+
+class SearchSourceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_fetches_search_html_instead_of_returning_demo_items(self):
+        html = """
+        <li class="b_algo">
+          <h2><a href="https://deepseek.com/news">DeepSeek 新模型发布</a></h2>
+          <p>搜索结果摘要</p>
+        </li>
+        """
+        with patch("app.tools._fetch_search_page", new_callable=AsyncMock, return_value=html) as fetch:
+            result = await tools.search_source("bing", ["DeepSeek"])
+
+        fetch.assert_awaited_once_with("bing", "DeepSeek")
+        self.assertTrue(result["live"])
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["items"][0]["url"], "https://deepseek.com/news")
+
+    async def test_reports_network_failure_without_fabricating_results(self):
+        with patch(
+            "app.tools._fetch_search_page",
+            new_callable=AsyncMock,
+            side_effect=tools.httpx.HTTPError("upstream unavailable"),
+        ):
+            result = await tools.search_source("bing", ["DeepSeek"])
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["items"], [])
+        self.assertIn("upstream unavailable", result["error"])
+
+    async def test_waits_before_reusing_a_search_engine(self):
+        host = "rate-limit-test.example"
+        loop = asyncio.get_running_loop()
+        tools._rate_limiter_locks.pop(host, None)
+        tools._last_search_request[host] = loop.time()
+
+        with patch("app.tools.asyncio.sleep", new_callable=AsyncMock) as sleep:
+            await tools._wait_for_search_slot(host)
+
+        sleep.assert_awaited_once()
+        self.assertAlmostEqual(
+            sleep.await_args.args[0],
+            tools.SEARCH_MIN_INTERVAL_SECONDS,
+            delta=0.1,
+        )
+        tools._last_search_request.pop(host, None)
+        tools._rate_limiter_locks.pop(host, None)
+
+
+if __name__ == "__main__":
+    unittest.main()
