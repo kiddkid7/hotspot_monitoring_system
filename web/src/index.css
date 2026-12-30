@@ -64,6 +64,79 @@ body {
   font-family: var(--font-sans);
 }
 
+.login-ambient {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.login-ambient::before,
+.login-ambient::after {
+  position: absolute;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  content: "";
+}
+
+.login-ambient::before {
+  top: -28%;
+  right: -12%;
+  width: min(48vw, 40rem);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.19), rgba(255, 255, 255, 0.06) 38%, transparent 70%);
+  animation: login-glow-drift 13s ease-in-out infinite alternate;
+}
+
+.login-ambient::after {
+  bottom: -34%;
+  left: -18%;
+  width: min(38vw, 30rem);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.13), rgba(255, 255, 255, 0.035) 42%, transparent 72%);
+  animation: login-glow-drift 17s ease-in-out -7s infinite alternate-reverse;
+}
+
+.login-ambient__stars {
+  position: absolute;
+  inset: 0;
+  opacity: 0.55;
+  background-image:
+    radial-gradient(circle at 12% 22%, rgba(255, 255, 255, 0.85) 1px, transparent 1.8px),
+    radial-gradient(circle at 78% 34%, rgba(255, 255, 255, 0.65) 1px, transparent 1.8px),
+    radial-gradient(circle at 66% 82%, rgba(255, 255, 255, 0.5) 1px, transparent 1.8px);
+  background-repeat: no-repeat;
+}
+
+.login-ambient__sweep {
+  position: absolute;
+  top: -25%;
+  bottom: -25%;
+  left: -45%;
+  width: 18%;
+  transform: rotate(22deg);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.14), transparent);
+  filter: blur(8px);
+  animation: login-light-sweep 5s ease-in-out infinite;
+}
+
+@keyframes login-glow-drift {
+  from {
+    transform: translate3d(-4%, 0, 0) scale(0.96);
+  }
+  to {
+    transform: translate3d(4%, 3%, 0) scale(1.05);
+  }
+}
+
+@keyframes login-light-sweep {
+  0%,
+  70% {
+    transform: translateX(0) rotate(22deg);
+  }
+  100% {
+    transform: translateX(800%) rotate(22deg);
+  }
+}
+
 ::selection {
   background: #bfdbfe;
   color: #102a43;

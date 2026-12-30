@@ -120,7 +120,10 @@ export const MobileSidebar = ({
         )}
         {...props}
       >
-        <span className="text-sm font-semibold tracking-wide text-white">智讯雷达</span>
+        <span className="flex items-center gap-2 text-sm font-semibold tracking-wide text-white">
+          <img src="/assets/radar-icon.png" alt="" aria-hidden="true" className="h-8 w-8 object-contain" />
+          智讯雷达
+        </span>
         <button
           type="button"
           aria-label={open ? "收起导航" : "打开导航"}

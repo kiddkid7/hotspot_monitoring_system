@@ -256,7 +256,6 @@ export default function AdminApp() {
     <Shell
       brand="智讯雷达"
       subtitle="管理控制台 · 运行监测"
-      mark="管"
       links={links}
       footer={
         <div className="relative">

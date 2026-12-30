@@ -1100,7 +1100,6 @@ export default function WorkbenchApp() {
     <Shell
       brand="智讯雷达"
       subtitle="AI 热点 · 智能监测"
-      mark="智"
       fill={view === "workbench"}
       links={links}
       footer={

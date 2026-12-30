@@ -9,7 +9,6 @@ import { cn } from "@/lib/utils";
 export function Shell({
   brand,
   subtitle,
-  mark,
   links,
   footer,
   children,
@@ -27,9 +26,7 @@ export function Shell({
         >
           <div className="flex flex-1 flex-col overflow-x-hidden overflow-y-auto">
             <div className="flex items-center gap-3 px-1 py-1">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#93c5fd] text-sm font-bold text-[#102a43]">
-                {mark}
-              </div>
+              <img src="/assets/radar-icon.png" alt="" aria-hidden="true" className="h-10 w-10 rounded-xl object-contain" />
               <div>
                 <h1 className="text-base font-semibold text-white">{brand}</h1>
                 <p className="text-xs text-[#b6c9df]">{subtitle}</p>

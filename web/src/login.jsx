@@ -1,7 +1,5 @@
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { GridBackground } from "@/components/GridBackground";
-import { Spotlight } from "@/components/ui/spotlight";
 import "./index.css";
 
 const DEMOS = [
@@ -39,15 +37,16 @@ function LoginPage() {
   }
 
   return (
-    <div className="relative flex min-h-dvh items-center justify-center overflow-hidden bg-[#0f172a] px-4 py-6 md:py-10">
-      <GridBackground />
-      <main className="relative z-10 grid w-full max-w-5xl overflow-hidden rounded-[28px] border border-white/15 bg-white shadow-[0_32px_100px_rgba(0,0,0,0.32),0_0_80px_rgba(59,130,246,0.16)] md:grid-cols-[1.05fr_0.95fr]">
-        <aside className="relative isolate flex min-h-56 flex-col justify-between overflow-hidden bg-gradient-to-br from-[#16395f] via-[#102a43] to-[#0d2138] p-7 text-white md:min-h-[620px] md:p-11">
-          <Spotlight className="-left-24 -top-44 opacity-40 md:-left-40 md:-top-56" fill="#60a5fa" />
-          <div aria-hidden="true" className="pointer-events-none absolute -right-16 top-16 h-72 w-72 rounded-full bg-blue-400/15 blur-3xl" />
-          <div className="relative z-10">
-            <div className="mb-12 flex items-center gap-3 md:mb-20">
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#93c5fd] text-sm font-bold text-[#102a43] shadow-[0_0_28px_rgba(96,165,250,0.35)]">智</div>
+    <div className="min-h-screen min-h-dvh w-full bg-white">
+      <main className="grid min-h-screen min-h-dvh w-full bg-white md:grid-cols-[1.05fr_0.95fr]">
+        <aside className="relative isolate flex min-h-56 items-center justify-center overflow-hidden bg-gradient-to-br from-[#16395f] via-[#102a43] to-[#0d2138] p-7 text-white md:min-h-0 md:p-11">
+          <div aria-hidden="true" className="login-ambient">
+            <span className="login-ambient__stars" />
+            <span className="login-ambient__sweep" />
+          </div>
+          <div className="relative z-10 mx-auto w-full max-w-xl">
+            <div className="mb-12 flex items-center gap-3 md:mb-16">
+              <img src="/assets/radar-icon.png" alt="" aria-hidden="true" className="h-11 w-11 rounded-xl object-contain shadow-[0_0_28px_rgba(96,165,250,0.35)]" />
               <div>
                 <p className="text-sm font-semibold text-white">智讯雷达</p>
                 <p className="text-xs text-[#b6c9df]">AI HOTSPOT INTELLIGENCE</p>
@@ -61,11 +60,11 @@ function LoginPage() {
             <p className="mt-5 max-w-md text-sm leading-7 text-[#c7d7e8] md:text-base">
               聚焦人工智能前沿动态，让值得阅读、值得分享的信号及时抵达。
             </p>
-          </div>
-          <div className="relative z-10 mt-8 hidden gap-2 sm:grid sm:grid-cols-3 md:mt-12">
-            {["主题追踪", "智能摘要", "即时分享"].map((item) => (
-              <div key={item} className="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-3 text-center text-xs text-[#dce3d9]">{item}</div>
-            ))}
+            <div className="mt-10 hidden gap-2 sm:grid sm:grid-cols-3 md:mt-12">
+              {["主题追踪", "智能摘要", "即时分享"].map((item) => (
+                <div key={item} className="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-3 text-center text-xs text-[#dce3d9]">{item}</div>
+              ))}
+            </div>
           </div>
         </aside>
         <section className="p-6 sm:p-9 md:flex md:flex-col md:justify-center md:p-11">
