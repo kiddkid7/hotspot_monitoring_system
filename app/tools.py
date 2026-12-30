@@ -223,6 +223,40 @@ def _result_snippet(container: _HtmlNode, provider: str) -> str:
     return max(candidates, key=len, default="")
 
 
+def extract_article_text(html: str) -> str:
+    parser = _SearchHTMLParser()
+    parser.feed(html)
+    paragraphs = list(
+        dict.fromkeys(
+            node.text()
+            for node in _walk(parser.root)
+            if node.tag == "p" and len(node.text()) >= 30
+        )
+    )
+    if paragraphs:
+        return " ".join(paragraphs)[:12_000]
+
+    descriptions = [
+        node.attrs.get("content", "").strip()
+        for node in _walk(parser.root)
+        if node.tag == "meta"
+        and (
+            node.attrs.get("property", "").lower() in {"og:description", "twitter:description"}
+            or node.attrs.get("name", "").lower() == "description"
+        )
+    ]
+    description = max(descriptions, key=len, default="")
+    if description:
+        return description[:12_000]
+
+    main_content = [
+        node.text()
+        for node in _walk(parser.root)
+        if node.tag in {"article", "main"} and len(node.text()) >= 100
+    ]
+    return max(main_content, key=len, default="")[:12_000]
+
+
 def _unwrap_result_url(url: str, provider: str) -> str:
     parsed = urlsplit(url)
     params = parse_qs(parsed.query)
@@ -331,7 +365,7 @@ def parse_search_results(provider: str, html: str, queries: list[str]) -> list[d
         items.append(
             {
                 "title": title,
-                "content": _result_snippet(container, provider) or title,
+                "content": _result_snippet(container, provider),
                 "url": url,
                 "source": source,
                 "publishedAt": "",
@@ -371,6 +405,38 @@ async def _fetch_search_page(provider: str, query: str) -> str:
         response = await client.get(url)
         response.raise_for_status()
         return response.text[:2_000_000]
+
+
+async def fetch_article_text(url: str) -> tuple[str, str | None]:
+    if not _publisher(url, "bing"):
+        return "", "原文地址不在可信发布方范围内"
+
+    headers = {
+        "User-Agent": "HotspotMonitor/1.0 (+article text reader)",
+        "Accept": "text/html,application/xhtml+xml",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.7",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False, headers=headers) as client:
+            async with client.stream("GET", url) as response:
+                if response.status_code != 200:
+                    return "", f"原文网页返回 HTTP {response.status_code}"
+                content_type = response.headers.get("content-type", "").lower()
+                if "text/html" not in content_type and "application/xhtml+xml" not in content_type:
+                    return "", "原文不是可读取的网页"
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    body.extend(chunk[: max(0, 1_000_000 - len(body))])
+                    if len(body) >= 1_000_000:
+                        break
+                html = bytes(body).decode(response.encoding or "utf-8", errors="replace")
+    except httpx.HTTPError as exc:
+        return "", f"原文抓取失败：{exc}"
+
+    text = extract_article_text(html)
+    if not text:
+        return "", "网页未提取到正文或摘要"
+    return text, None
 
 
 async def search_source(source: str, queries: list[str], fail: bool = False) -> dict[str, Any]:
@@ -439,14 +505,14 @@ def analyze_hotspots(keyword: str, items: list[dict[str, Any]]) -> dict[str, Any
             importance = "medium"
         else:
             importance = "low"
-        summary = content[:42] + ("…" if len(content) > 42 else "")
+        summary = content or title
         analyzed.append(
             {
                 **item,
                 "is_real": is_real,
                 "relevance": relevance,
                 "importance": importance,
-                "summary": summary or title,
+                "summary": summary,
                 "keyword_mentioned": mentioned,
             }
         )

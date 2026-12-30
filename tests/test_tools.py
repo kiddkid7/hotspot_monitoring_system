@@ -23,6 +23,24 @@ class ParseSearchResultsTests(unittest.TestCase):
         self.assertEqual(items[0]["search_provider"], "bing")
         self.assertTrue(items[0]["live"])
 
+    def test_hotspot_summary_keeps_full_search_snippet(self):
+        content = "AI 行业最新进展：" + "这是一段超过四十二个字符的搜索结果摘要。" * 4
+
+        result = tools.analyze_hotspots(
+            "AI",
+            [{"title": "AI 行业动态", "content": content, "live": True}],
+        )
+
+        self.assertEqual(result["items"][0]["summary"], content)
+
+    def test_hotspot_summary_falls_back_to_title_without_snippet(self):
+        result = tools.analyze_hotspots(
+            "AI",
+            [{"title": "AI 行业动态", "content": "", "live": True}],
+        )
+
+        self.assertEqual(result["items"][0]["summary"], "AI 行业动态")
+
     def test_unwraps_duckduckgo_redirect_and_rejects_search_engine_urls(self):
         target = "https://techcrunch.com/ai-news"
         html = f"""
@@ -58,6 +76,25 @@ class ParseSearchResultsTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["source"], "bilibili.com")
         self.assertEqual(items[0]["content"], "来自发布方的搜索结果摘要")
+
+    def test_extracts_article_paragraphs_and_description_fallback(self):
+        body = "Anthropic 发布了新版本，并说明了这次更新带来的具体变化。" * 2
+        article_html = f"<html><body><p>{body}</p></body></html>"
+        description_html = '<meta property="og:description" content="文章事件描述">'
+
+        self.assertEqual(tools.extract_article_text(article_html), body)
+        self.assertEqual(tools.extract_article_text(description_html), "文章事件描述")
+
+    def test_search_result_without_snippet_does_not_use_title_as_content(self):
+        html = """
+        <li class="b_algo">
+          <h2><a href="https://deepseek.com/news">DeepSeek 新模型发布</a></h2>
+        </li>
+        """
+
+        items = tools.parse_search_results("bing", html, ["DeepSeek"])
+
+        self.assertEqual(items[0]["content"], "")
 
     def test_rejects_reserved_example_domains(self):
         html = """

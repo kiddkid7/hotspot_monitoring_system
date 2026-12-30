@@ -4,7 +4,7 @@ import asyncio
 import re
 from typing import Any, AsyncIterator, Callable, Awaitable
 
-from . import llm, store
+from . import llm, store, tools
 from .logutil import get_logger, log_items
 from .notify import notify_hotspots
 from .tools import analyze_hotspots, compose_briefing, expand_query, merge_search_items, search_source, source_channel_labels
@@ -189,6 +189,44 @@ def build_search_reply(keyword: str, items: list[dict[str, Any]], notification: 
     return reply
 
 
+async def _summarize_hotspots(items: list[dict[str, Any]]) -> None:
+    limit = 8
+    for item in items:
+        item["summary"] = "本轮未生成事件摘要，请查看原文。"
+
+    selected = items[:limit]
+    if len(items) > limit:
+        logger.info("[摘要] 本轮热点共 %s 条，仅为前 %s 条生成事件摘要", len(items), limit)
+
+    pages = await asyncio.gather(
+        *(tools.fetch_article_text(str(item.get("url") or "")) for item in selected)
+    )
+    sources = []
+    for index, (item, (article_text, error)) in enumerate(zip(selected, pages)):
+        snippet = str(item.get("content") or "").strip()
+        title = str(item.get("title") or "").strip()
+        content = article_text or (snippet if snippet and snippet != title else "")
+        if not content:
+            logger.info("[摘要] 无法读取原文内容，title=%s，原因=%s", title, error or "搜索结果没有摘要")
+            item["summary"] = "未获取到正文内容，暂时无法确认事件经过。"
+            continue
+        sources.append({"id": index, "title": title, "content": content})
+
+    if not sources:
+        return
+    try:
+        summaries = await llm.summarize_articles(sources)
+    except llm.LlmError as exc:
+        logger.info("[摘要] AI 事件摘要生成失败：%s", exc)
+        for source in sources:
+            selected[source["id"]]["summary"] = "AI 摘要生成失败，请查看原文。"
+        return
+
+    for item_id, summary in summaries.items():
+        if 0 <= item_id < len(selected):
+            selected[item_id]["summary"] = summary
+
+
 class HotspotAgent:
     def __init__(self) -> None:
         self.step_no = 0
@@ -348,6 +386,8 @@ class HotspotAgent:
             {"kept_count": analysis["kept_count"], "dropped_count": analysis["dropped_count"]},
         )
 
+        await emit({"type": "status", "text": "正在读取原文并生成事件摘要…"})
+        await _summarize_hotspots(analysis["items"])
         log_items(f"[筛选] {keyword}", analysis["items"])
         store.clear_session_hotspots(session_id)
         store.save_hotspots(session_id, analysis["items"], topic=keyword)
