@@ -33,7 +33,7 @@
             <button type="button" class="user-menu-item" id="logoutBtn">退出登录</button>
           </div>
           <button type="button" class="user-chip" id="userMenuBtn">
-            <span class="user-avatar" id="currentUserAvatar">管</span>
+            <span class="user-avatar" id="currentUserAvatar"><img src="/assets/user-avatar.png" alt="" /></span>
             <span class="user-meta">
               <strong id="currentUserName">管理员</strong>
               <span id="currentUserMeta" class="meta">admin</span>
@@ -183,7 +183,7 @@
           <header class="page-head">
             <div>
               <h2>定时抓取</h2>
-              <p>配置全局抓取开关和间隔。每个用户的监测主题在前台监测任务或个人信息中单独设置。</p
+              <p>控制全局调度开关；每个用户的抓取频率和监测主题在前台监测任务中单独设置。</p>
             </div>
             <div class="hint-row">
               <button type="button" id="runScheduleBtn" class="ghost">立即抓取一次</button>
@@ -198,32 +198,15 @@
                 <h3>运行状态</h3>
                 <label class="switch">
                   <input id="scheduleEnabled" type="checkbox" />
-                  <span>启用定时抓取</span>
+                  <span>启用全局定时抓取</span>
                 </label>
               </div>
               <p id="scheduleStatusText" class="meta"></p>
             </div>
 
             <div class="schedule-block">
-              <h3>抓取间隔</h3>
-              <div id="intervalCards" class="interval-grid">
-                <button type="button" class="interval-card" data-minutes="5">
-                  <strong>5 分钟</strong>
-                  <span>演示更勤</span>
-                </button>
-                <button type="button" class="interval-card" data-minutes="15">
-                  <strong>15 分钟</strong>
-                  <span>较快更新</span>
-                </button>
-                <button type="button" class="interval-card active" data-minutes="30">
-                  <strong>30 分钟</strong>
-                  <span>默认节奏</span>
-                </button>
-                <button type="button" class="interval-card" data-minutes="60">
-                  <strong>1 小时</strong>
-                  <span>低频巡检</span>
-                </button>
-              </div>
+              <h3>用户频率范围</h3>
+              <p class="meta">用户可独立选择固定间隔或每日时间；固定间隔限制为 5 分钟到 7 天。关闭全局开关会暂停所有自动抓取，但保留用户设置。</p>
             </div>
 
             <div class="form-actions">

@@ -25,13 +25,6 @@ import {
   parseList,
 } from "@/lib/format";
 
-const INTERVALS = [
-  [5, "5 分钟", "演示更勤"],
-  [15, "15 分钟", "较快更新"],
-  [30, "30 分钟", "默认节奏"],
-  [60, "1 小时", "低频巡检"],
-];
-
 export default function AdminApp() {
   const [view, setView] = useState("overview");
   const [taskTab, setTaskTab] = useState("schedule");
@@ -39,11 +32,6 @@ export default function AdminApp() {
   const [ready, setReady] = useState(false);
   const [data, setData] = useState({ users: [], sessions: [], notifications: [], schedule: {} });
   const [menuOpen, setMenuOpen] = useState(false);
-  const [scheduleHours, setScheduleHours] = useState(0);
-  const [scheduleMinutes, setScheduleMinutes] = useState(30);
-  const scheduleInterval = (Number(scheduleHours) || 0) * 60 + (Number(scheduleMinutes) || 0);
-  const [scheduleMode, setScheduleMode] = useState("interval");
-  const [scheduleDailyTime, setScheduleDailyTime] = useState("09:00");
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
   const [scheduleSaving, setScheduleSaving] = useState(false);
   const [scheduleDirty, setScheduleDirty] = useState(false);
@@ -69,11 +57,6 @@ export default function AdminApp() {
     const next = await apiJson("/api/admin/overview");
     setData(next);
     if (syncForm && !scheduleDirty) {
-      const interval = Number(next.schedule?.interval_minutes || 30);
-      setScheduleHours(Math.floor(interval / 60));
-      setScheduleMinutes(interval % 60);
-      setScheduleMode(next.schedule?.mode || "interval");
-      setScheduleDailyTime(next.schedule?.daily_time || "09:00");
       setScheduleEnabled(Boolean(next.schedule?.enabled));
     }
     if (selectedSessionId) {
@@ -898,9 +881,9 @@ export default function AdminApp() {
             <>
               <PageHead
                 title="调度配置"
-                description="可按固定间隔运行，或设置每天的执行时间。每日时间使用服务器本地时间；每个用户的监测主题单独设置。"
+                description="每位用户在前台自行设置抓取频率。管理员可暂停或恢复全局定时任务，并查看系统频率边界。"
                 actions={<button type="button" className={ghostButtonClass} onClick={async () => {
-                  setScheduleHint("正在为各用户抓取热点…");
+                  setScheduleHint("正在为所有启用账号执行一次抓取…");
                   try {
                     const result = await apiJson("/api/schedule/run", { method: "POST" });
                     setScheduleHint(result.message || "抓取完成。");
@@ -912,10 +895,8 @@ export default function AdminApp() {
               />
               <BentoGrid className="mb-4 max-w-none md:auto-rows-auto md:grid-cols-4">
                 <StatCard label="定时状态" value={data.schedule?.running ? "抓取中" : data.schedule?.enabled ? "运行中" : "已暂停"} />
-                <StatCard
-                  label={data.schedule?.mode === "daily" ? "每日时间" : "抓取间隔"}
-                  value={data.schedule?.mode === "daily" ? (data.schedule?.daily_time || scheduleDailyTime) : `${data.schedule?.interval_minutes || scheduleInterval} 分钟`}
-                />
+                <StatCard label="用户定时" value={`${data.schedule?.scheduled_user_count || 0} / ${data.schedule?.user_count || 0} 人`} />
+                <StatCard label="允许间隔" value={`${data.schedule?.min_interval_minutes || 5} 分钟 – ${Math.round((data.schedule?.max_interval_minutes || 10080) / 1440)} 天`} />
                 <StatCard label="上次抓取" value={data.schedule?.last_run || "尚未执行"} />
                 <StatCard label="下次抓取" value={data.schedule?.enabled ? data.schedule?.next_run || "待计算" : "—"} />
               </BentoGrid>
@@ -923,43 +904,20 @@ export default function AdminApp() {
                 className="rounded-2xl border border-slate-200 bg-white p-5"
                 onSubmit={async (event) => {
                   event.preventDefault();
-                  const validIntervalParts = scheduleHours !== ""
-                    && scheduleMinutes !== ""
-                    && Number.isInteger(Number(scheduleHours))
-                    && Number.isInteger(Number(scheduleMinutes))
-                    && Number(scheduleHours) >= 0
-                    && Number(scheduleHours) <= 168
-                    && Number(scheduleMinutes) >= 0
-                    && Number(scheduleMinutes) <= 59;
-                  if (scheduleMode === "interval" && (!validIntervalParts || scheduleInterval < 5 || scheduleInterval > 10080)) {
-                    setScheduleHint("请填写有效的小时和分钟，总间隔需在 5 分钟到 7 天之间。");
-                    return;
-                  }
                   setScheduleSaving(true);
-                  setScheduleHint("正在保存定时配置…");
+                  setScheduleHint("正在保存全局调度开关…");
                   try {
-                    const payload = {
-                      schedule_enabled: scheduleEnabled,
-                      schedule_mode: scheduleMode,
-                      schedule_interval_minutes: scheduleMode === "interval" ? Number(scheduleInterval) : undefined,
-                      schedule_daily_time: scheduleMode === "daily" ? scheduleDailyTime : undefined,
-                    };
                     const saved = await apiJson("/api/schedule", {
                       method: "PUT",
                       headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify(payload),
+                      body: JSON.stringify({ schedule_enabled: scheduleEnabled }),
                     });
                     setScheduleDirty(false);
                     setScheduleEnabled(Boolean(saved.enabled));
-                    setScheduleMode(saved.mode || "interval");
-                    const interval = Number(saved.interval_minutes || 30);
-                    setScheduleHours(Math.floor(interval / 60));
-                    setScheduleMinutes(interval % 60);
-                    setScheduleDailyTime(saved.daily_time || "09:00");
-                    setScheduleHint("定时配置已保存。");
+                    setScheduleHint("全局调度开关已保存。");
                     await refreshAdmin();
                   } catch (error) {
-                    setScheduleHint(error.message || "保存定时配置失败。");
+                    setScheduleHint(error.message || "保存调度开关失败。");
                   } finally {
                     setScheduleSaving(false);
                   }
@@ -967,104 +925,13 @@ export default function AdminApp() {
               >
                 <label className="mb-4 flex items-center gap-2 text-sm">
                   <input type="checkbox" checked={scheduleEnabled} onChange={(event) => { setScheduleEnabled(event.target.checked); setScheduleDirty(true); }} />
-                  启用定时抓取
+                  启用全局定时抓取
                 </label>
-                <fieldset className="mb-4">
-                  <legend className="mb-2 text-sm font-medium text-slate-700">运行方式</legend>
-                  <div className="grid gap-3 md:grid-cols-2">
-                    {[
-                      ["interval", "固定间隔", "按照指定分钟数重复抓取"],
-                      ["daily", "每日定时", "每天在指定时刻抓取一次"],
-                    ].map(([mode, title, description]) => (
-                      <label key={mode} className={`flex cursor-pointer items-start gap-3 rounded-2xl border p-4 ${scheduleMode === mode ? "border-blue-400 bg-blue-50" : "border-slate-200"}`}>
-                        <input
-                          type="radio"
-                          name="schedule-mode"
-                          value={mode}
-                          checked={scheduleMode === mode}
-                          onChange={() => { setScheduleMode(mode); setScheduleDirty(true); }}
-                        />
-                        <span>
-                          <strong className="block text-slate-900">{title}</strong>
-                          <span className="text-sm text-slate-500">{description}</span>
-                        </span>
-                      </label>
-                    ))}
-                  </div>
-                </fieldset>
-                {scheduleMode === "interval" ? (
-                  <div className="mb-4">
-                    <div className="mb-3 grid gap-3 md:grid-cols-4">
-                      {INTERVALS.map(([minutes, title, desc]) => (
-                        <button
-                          key={minutes}
-                          type="button"
-                          className={`cursor-pointer rounded-2xl border p-4 text-left ${scheduleInterval === minutes ? "border-blue-400 bg-blue-50" : "border-slate-200"}`}
-                          onClick={() => {
-                            setScheduleHours(Math.floor(minutes / 60));
-                            setScheduleMinutes(minutes % 60);
-                            setScheduleDirty(true);
-                          }}
-                        >
-                          <strong className="block">{title}</strong>
-                          <span className="text-sm text-slate-500">{desc}</span>
-                        </button>
-                      ))}
-                    </div>
-                    <fieldset>
-                      <legend className="mb-2 text-sm font-medium text-slate-700">自定义间隔</legend>
-                      <div className="grid max-w-xl gap-3 sm:grid-cols-2">
-                        <label htmlFor="schedule-interval-hours" className="text-sm text-slate-600">
-                          小时
-                          <input
-                            id="schedule-interval-hours"
-                            className={`${inputClass} mt-1`}
-                            type="number"
-                            min="0"
-                            max="168"
-                            step="1"
-                            required
-                            value={scheduleHours}
-                            aria-describedby="schedule-interval-hint"
-                            onChange={(event) => { setScheduleHours(event.target.value === "" ? "" : Number(event.target.value)); setScheduleDirty(true); }}
-                          />
-                        </label>
-                        <label htmlFor="schedule-interval-minutes" className="text-sm text-slate-600">
-                          分钟
-                          <input
-                            id="schedule-interval-minutes"
-                            className={`${inputClass} mt-1`}
-                            type="number"
-                            min="0"
-                            max="59"
-                            step="1"
-                            required
-                            value={scheduleMinutes}
-                            aria-describedby="schedule-interval-hint"
-                            onChange={(event) => { setScheduleMinutes(event.target.value === "" ? "" : Number(event.target.value)); setScheduleDirty(true); }}
-                          />
-                        </label>
-                      </div>
-                      <p id="schedule-interval-hint" className="mt-1 text-sm text-slate-500">总间隔需在 5 分钟到 7 天之间，例如 1 小时 30 分钟。</p>
-                    </fieldset>
-                  </div>
-                ) : (
-                  <div className="mb-4 max-w-xs">
-                    <label htmlFor="schedule-daily-time" className="mb-1 block text-sm font-medium text-slate-700">每天运行时间</label>
-                    <input
-                      id="schedule-daily-time"
-                      className={inputClass}
-                      type="time"
-                      step="60"
-                      required
-                      value={scheduleDailyTime}
-                      onChange={(event) => { setScheduleDailyTime(event.target.value); setScheduleDirty(true); }}
-                    />
-                    <p className="mt-1 text-sm text-slate-500">按服务器本地时间每天执行一次。</p>
-                  </div>
-                )}
+                <p className="mb-4 rounded-xl bg-slate-50 p-4 text-sm leading-6 text-slate-600">
+                  用户可以分别选择固定间隔或每日执行时间。系统限制固定间隔为 {data.schedule?.min_interval_minutes || 5} 分钟至 {Math.round((data.schedule?.max_interval_minutes || 10080) / 1440)} 天；关闭此开关会暂停所有用户的自动抓取，不影响各自保存的配置。
+                </p>
                 <button className={`${buttonClass} disabled:cursor-not-allowed disabled:opacity-50`} type="submit" disabled={scheduleSaving}>
-                  {scheduleSaving ? "保存中…" : "保存定时配置"}
+                  {scheduleSaving ? "保存中…" : "保存全局开关"}
                 </button>
                 <p className="mt-3 text-sm text-slate-500">{scheduleHint}</p>
               </form>

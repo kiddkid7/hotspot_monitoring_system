@@ -1,5 +1,4 @@
 const state = {
-  scheduleInterval: 30,
   scheduleDirty: false,
   selectedUserId: "",
   selectedIntent: "",
@@ -65,12 +64,6 @@ function renderStats(el, items) {
     .join("");
 }
 
-function renderScheduleForm() {
-  document.querySelectorAll(".interval-card").forEach((card) => {
-    card.classList.toggle("active", Number(card.dataset.minutes) === state.scheduleInterval);
-  });
-}
-
 function renderJobs(jobs) {
   $("jobTimeline").innerHTML = jobs.length
     ? jobs
@@ -96,20 +89,19 @@ function renderJobs(jobs) {
 function renderSchedule(schedule, { syncForm = true } = {}) {
   const data = schedule || {};
   if (syncForm && !state.scheduleDirty) {
-    state.scheduleInterval = Number(data.interval_minutes || 30);
     $("scheduleEnabled").checked = Boolean(data.enabled);
-    renderScheduleForm();
   }
 
   const statusText = data.running
-    ? "正在为各用户抓取热点…"
+    ? "正在执行抓取任务…"
     : data.enabled
-      ? `已启用，下次抓取时间：${data.next_run || "待计算"}`
+      ? `已启用，${data.scheduled_user_count || 0} 位用户开启了定时抓取；下次任务：${data.next_run || "待计算"}`
       : "定时抓取已暂停";
   $("scheduleStatusText").textContent = statusText;
   renderStats($("scheduleStats"), [
     { label: "定时状态", value: data.running ? "抓取中" : data.enabled ? "运行中" : "已暂停" },
-    { label: "抓取间隔", value: `${data.interval_minutes || state.scheduleInterval} 分钟` },
+    { label: "已启用用户", value: `${data.scheduled_user_count || 0} / ${data.user_count || 0} 人` },
+    { label: "允许间隔", value: `${data.min_interval_minutes || 5} 分钟 – ${Math.round((data.max_interval_minutes || 10080) / 1440)} 天` },
     { label: "上次抓取", value: data.last_run || "尚未执行" },
     { label: "下次抓取", value: data.enabled ? data.next_run || "待计算" : "—" },
   ]);
@@ -419,30 +411,26 @@ $("scheduleEnabled").addEventListener("change", () => {
   state.scheduleDirty = true;
 });
 
-$("intervalCards").addEventListener("click", (event) => {
-  const card = event.target.closest(".interval-card");
-  if (!card) return;
-  state.scheduleInterval = Number(card.dataset.minutes);
-  state.scheduleDirty = true;
-  document.querySelectorAll(".interval-card").forEach((item) => {
-    item.classList.toggle("active", item === card);
-  });
-});
-
 $("scheduleForm").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const saved = await apiFetch("/api/schedule", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      schedule_enabled: $("scheduleEnabled").checked,
-      schedule_interval_minutes: state.scheduleInterval,
-    }),
-  }).then((r) => r.json());
-  state.scheduleDirty = false;
-  renderSchedule(saved);
-  $("scheduleHint").textContent = "定时配置已保存。";
-  await refreshAdmin();
+  $("scheduleHint").textContent = "正在保存全局调度开关…";
+  try {
+    const response = await apiFetch("/api/schedule", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        schedule_enabled: $("scheduleEnabled").checked,
+      }),
+    });
+    const saved = await response.json();
+    if (!response.ok) throw new Error(saved.detail || "保存定时配置失败");
+    state.scheduleDirty = false;
+    renderSchedule(saved);
+    $("scheduleHint").textContent = "全局调度开关已保存。";
+    await refreshAdmin();
+  } catch (error) {
+    $("scheduleHint").textContent = error.message || "保存定时配置失败";
+  }
 });
 
 $("runScheduleBtn").addEventListener("click", async () => {
@@ -585,11 +573,8 @@ apiFetch("/api/me")
     const name = data.user?.display_name || "管理员";
     $("currentUserName").textContent = name;
     $("currentUserMeta").textContent = data.user?.username || "admin";
-    if (data.user?.avatar) {
-      $("currentUserAvatar").innerHTML = `<img src="${escapeHtml(data.user.avatar)}" alt="${escapeHtml(name)}" />`;
-    } else {
-      $("currentUserAvatar").textContent = name.slice(0, 1);
-    }
+    const avatar = data.user?.avatar || "/assets/user-avatar.png";
+    $("currentUserAvatar").innerHTML = `<img src="${escapeHtml(avatar)}" alt="${escapeHtml(name)}" />`;
   })
   .catch(() => {});
 

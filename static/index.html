@@ -36,7 +36,7 @@
               <button type="button" class="user-menu-item" id="logoutBtn">退出登录</button>
             </div>
             <button type="button" class="user-chip" id="userMenuBtn">
-              <span class="user-avatar" id="currentUserAvatar">用</span>
+              <span class="user-avatar" id="currentUserAvatar"><img src="/assets/user-avatar.png" alt="" /></span>
               <span class="user-meta">
                 <strong id="currentUserName">未登录</strong>
                 <span id="currentUserMeta" class="meta"></span>
@@ -64,8 +64,11 @@
 
           <div class="chat-panel">
             <div id="chatLog" class="chat-log">
-              <div class="bubble agent">
-                你好。我是热点监测智能体。你可以先和我聊聊，也可以直接说“帮我看看最近 DeepSeek 有没有重要动态”。
+              <div class="agent-message">
+                <img class="agent-avatar" src="/assets/assistant-robot.png" alt="智讯雷达助手" />
+                <div class="bubble agent">
+                  你好。我是热点监测智能体。你可以先和我聊聊，也可以直接说“帮我看看最近 DeepSeek 有没有重要动态”。
+                </div>
               </div>
             </div>
             <form id="chatForm" class="composer">
@@ -128,7 +131,7 @@
           <div class="profile-home">
             <article class="profile-hero">
               <label class="avatar-upload">
-                <div class="profile-avatar" id="profileAvatar">用</div>
+                <div class="profile-avatar" id="profileAvatar"><img src="/assets/user-avatar.png" alt="" /></div>
                 <input id="profileAvatarInput" type="file" accept="image/png,image/jpeg,image/webp" />
                 <span>点击更换头像</span>
               </label>
@@ -150,6 +153,42 @@
                   <input id="profileTopicInput" maxlength="20" placeholder="输入主题后添加，例如 开源模型" />
                   <button type="button" id="addProfileTopicBtn" class="ghost">添加</button>
                 </div>
+              </div>
+              <div class="tag-field">
+                <span>我的抓取频率</span>
+                <label id="profileScheduleToggle" class="profile-schedule-toggle is-off">
+                  <span class="profile-schedule-toggle-copy">
+                    <strong>启用我的定时抓取</strong>
+                    <span>开启后将按你设置的频率自动抓取热点。</span>
+                  </span>
+                  <span class="profile-schedule-toggle-control">
+                    <span id="profileScheduleEnabledState" class="profile-schedule-toggle-state">已关闭</span>
+                    <input id="profileScheduleEnabled" type="checkbox" />
+                  </span>
+                </label>
+                <label>
+                  执行方式
+                  <select id="profileScheduleMode">
+                    <option value="interval">固定间隔</option>
+                    <option value="daily">每日定时</option>
+                  </select>
+                </label>
+                <div id="profileScheduleIntervalFields" class="topic-add">
+                  <label>
+                    小时
+                    <input id="profileScheduleHours" type="number" min="0" max="168" step="1" />
+                  </label>
+                  <label>
+                    分钟
+                    <input id="profileScheduleMinutes" type="number" min="0" max="59" step="1" />
+                  </label>
+                </div>
+                <label id="profileScheduleDailyField" class="hidden">
+                  每天运行时间
+                  <input id="profileScheduleDailyTime" type="time" step="60" />
+                </label>
+                <p class="meta">固定间隔需在 5 分钟到 7 天之间；每日时间按服务器本地时间执行。</p>
+                <p id="profileScheduleStatus" class="meta"></p>
               </div>
               <label class="check-row">
                 <input id="profileNotifyEnabled" type="checkbox" />

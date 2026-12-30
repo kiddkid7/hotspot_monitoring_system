@@ -41,6 +41,20 @@ CREATE TABLE IF NOT EXISTS user_topics (
   CONSTRAINT fk_user_topics_user FOREIGN KEY (user_id) REFERENCES users (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
+CREATE TABLE IF NOT EXISTS user_schedules (
+  user_id BIGINT UNSIGNED NOT NULL,
+  enabled TINYINT(1) NOT NULL DEFAULT 1,
+  mode VARCHAR(16) NOT NULL DEFAULT 'interval',
+  interval_minutes INT UNSIGNED NOT NULL DEFAULT 30,
+  daily_time CHAR(5) NOT NULL DEFAULT '09:00',
+  next_run DATETIME NULL,
+  last_run DATETIME NULL,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY (user_id),
+  KEY idx_user_schedules_due (enabled, next_run),
+  CONSTRAINT fk_user_schedules_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
 CREATE TABLE IF NOT EXISTS user_emails (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   user_id BIGINT UNSIGNED NOT NULL,

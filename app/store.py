@@ -12,11 +12,17 @@ from .db import connect as mysql_connect
 
 SQLITE_PATH = Path(__file__).resolve().parent.parent / "data" / "demo.db"
 SCHEMA_PATH = Path(__file__).resolve().parent.parent / "sql" / "schema.sql"
+SCHEDULE_MIN_INTERVAL_MINUTES = 5
+SCHEDULE_MAX_INTERVAL_MINUTES = 10080
 _lock = threading.RLock()
 _conn = None
 
 DEFAULT_USER_SETTINGS = {
     "schedule_keywords": "AI,大模型,DeepSeek,Claude,智能体",
+    "schedule_enabled": "true",
+    "schedule_mode": "interval",
+    "schedule_interval_minutes": "30",
+    "schedule_daily_time": "09:00",
     "notify_enabled": "true",
     "email_notifications_enabled": "true",
     "notify_email": "",
@@ -134,6 +140,7 @@ def init_db() -> None:
     _seed_settings()
     _seed_users()
     _migrate_sqlite_if_needed()
+    _ensure_user_schedules()
 
 
 def _ensure_user_email_columns() -> None:
@@ -174,6 +181,37 @@ def _seed_settings() -> None:
             VALUES (?, ?, ?)
             """,
             (key, value, now),
+        )
+
+
+def _ensure_user_schedules() -> None:
+    settings = get_settings()
+    mode = settings.get("schedule_mode") or "interval"
+    if mode not in {"interval", "daily"}:
+        mode = "interval"
+    try:
+        interval = int(settings.get("schedule_interval_minutes") or 30)
+    except ValueError:
+        interval = 30
+    interval = min(SCHEDULE_MAX_INTERVAL_MINUTES, max(SCHEDULE_MIN_INTERVAL_MINUTES, interval))
+    daily_time = settings.get("schedule_daily_time") or "09:00"
+    try:
+        parsed_daily_time = datetime.strptime(daily_time, "%H:%M")
+        if parsed_daily_time.strftime("%H:%M") != daily_time:
+            daily_time = "09:00"
+    except ValueError:
+        daily_time = "09:00"
+
+    now = _now()
+    for user in query("SELECT id FROM users"):
+        execute(
+            """
+            INSERT IGNORE INTO user_schedules (
+              user_id, enabled, mode, interval_minutes, daily_time, next_run, last_run, updated_at
+            )
+            VALUES (?, 1, ?, ?, ?, NULL, NULL, ?)
+            """,
+            (user["id"], mode, interval, daily_time, now),
         )
 
 
@@ -1338,12 +1376,19 @@ def now_text() -> str:
 
 def get_user_settings(user_id: int) -> dict[str, str]:
     user = get_user(user_id) or {}
+    schedule = get_user_schedule(user_id)
     topics = query("SELECT topic FROM user_topics WHERE user_id = ? ORDER BY id ASC", (user_id,))
     emails = query("SELECT email FROM user_emails WHERE user_id = ? ORDER BY id ASC", (user_id,))
     notify_enabled = user.get("notify_enabled")
     email_notifications_enabled = user.get("email_notifications_enabled", True)
     return {
         "schedule_keywords": ",".join(row["topic"] for row in topics) or DEFAULT_USER_SETTINGS["schedule_keywords"],
+        "schedule_enabled": "true" if schedule.get("enabled") in (1, True, "1", "true") else "false",
+        "schedule_mode": schedule.get("mode") or "interval",
+        "schedule_interval_minutes": str(schedule.get("interval_minutes") or 30),
+        "schedule_daily_time": schedule.get("daily_time") or "09:00",
+        "schedule_next_run": schedule.get("next_run") or "",
+        "schedule_last_run": schedule.get("last_run") or "",
         "notify_enabled": "true" if notify_enabled in (1, True, "1", "true") else "false",
         "email_notifications_enabled": "true" if email_notifications_enabled in (1, True, "1", "true") else "false",
         "notify_email": ",".join(row["email"] for row in emails),
@@ -1363,18 +1408,133 @@ def update_user_settings(user_id: int, values: dict[str, Any]) -> dict[str, str]
         fields["notify_min_importance"] = str(values.get("notify_min_importance"))
     if fields:
         update_user(user_id, **fields)
+    schedule_values = {
+        key: values[key]
+        for key in ("schedule_enabled", "schedule_mode", "schedule_interval_minutes", "schedule_daily_time")
+        if values.get(key) is not None
+    }
+    if schedule_values:
+        if "schedule_enabled" in schedule_values:
+            schedule_values["schedule_enabled"] = (
+                1 if str(schedule_values["schedule_enabled"]).lower() == "true" else 0
+            )
+        if "schedule_interval_minutes" in schedule_values:
+            schedule_values["schedule_interval_minutes"] = int(schedule_values["schedule_interval_minutes"])
+        update_user_schedule(user_id, schedule_values)
     return get_user_settings(user_id)
 
 
-def public_user_settings(user_id: int) -> dict[str, Any]:
-    settings = get_user_settings(user_id)
+def get_user_schedule(user_id: int) -> dict[str, Any]:
+    rows = query(
+        """
+        SELECT enabled, mode, interval_minutes, daily_time, next_run, last_run
+        FROM user_schedules WHERE user_id = ?
+        """,
+        (user_id,),
+    )
+    if rows:
+        return rows[0]
     return {
+        "enabled": DEFAULT_USER_SETTINGS["schedule_enabled"],
+        "mode": DEFAULT_USER_SETTINGS["schedule_mode"],
+        "interval_minutes": int(DEFAULT_USER_SETTINGS["schedule_interval_minutes"]),
+        "daily_time": DEFAULT_USER_SETTINGS["schedule_daily_time"],
+        "next_run": None,
+        "last_run": None,
+    }
+
+
+def update_user_schedule(user_id: int, values: dict[str, Any]) -> None:
+    columns = {
+        "schedule_enabled": "enabled",
+        "schedule_mode": "mode",
+        "schedule_interval_minutes": "interval_minutes",
+        "schedule_daily_time": "daily_time",
+    }
+    updates = {columns[key]: value for key, value in values.items() if key in columns}
+    if not updates:
+        return
+    updates["updated_at"] = _now()
+    assignments = ", ".join(f"{key} = ?" for key in updates)
+    execute(
+        f"UPDATE user_schedules SET {assignments} WHERE user_id = ?",
+        tuple(updates.values()) + (user_id,),
+    )
+
+
+def set_user_schedule_times(
+    user_id: int,
+    next_run: str | None,
+    last_run: str | None = None,
+) -> None:
+    if last_run is None:
+        execute(
+            "UPDATE user_schedules SET next_run = ?, updated_at = ? WHERE user_id = ?",
+            (next_run, _now(), user_id),
+        )
+    else:
+        execute(
+            """
+            UPDATE user_schedules SET next_run = ?, last_run = ?, updated_at = ?
+            WHERE user_id = ?
+            """,
+            (next_run, last_run, _now(), user_id),
+        )
+
+
+def list_due_scheduled_users(now: str | None = None) -> list[dict[str, Any]]:
+    return query(
+        """
+        SELECT u.*, s.mode AS schedule_mode, s.interval_minutes AS schedule_interval_minutes,
+               s.daily_time AS schedule_daily_time, s.next_run AS schedule_next_run
+        FROM users u
+        JOIN user_schedules s ON s.user_id = u.id
+        WHERE u.status = 'active' AND s.enabled = 1
+          AND s.next_run IS NOT NULL AND s.next_run <= ?
+        ORDER BY s.next_run ASC, u.id ASC
+        """,
+        (now or _now(),),
+    )
+
+
+def list_active_user_schedules() -> list[dict[str, Any]]:
+    return query(
+        """
+        SELECT u.id AS user_id, u.username, u.display_name, s.enabled, s.mode,
+               s.interval_minutes, s.daily_time, s.next_run, s.last_run
+        FROM users u
+        JOIN user_schedules s ON s.user_id = u.id
+        WHERE u.status = 'active'
+        ORDER BY s.next_run ASC, u.id ASC
+        """
+    )
+
+
+def public_user_settings(user_id: int, include_schedule_policy: bool = True) -> dict[str, Any]:
+    settings = get_user_settings(user_id)
+    result = {
         "schedule_keywords": settings.get("schedule_keywords") or DEFAULT_USER_SETTINGS["schedule_keywords"],
+        "schedule_enabled": settings.get("schedule_enabled", "true").lower() == "true",
+        "schedule_mode": settings.get("schedule_mode") or "interval",
+        "schedule_interval_minutes": int(settings.get("schedule_interval_minutes") or 30),
+        "schedule_daily_time": settings.get("schedule_daily_time") or "09:00",
+        "schedule_next_run": settings.get("schedule_next_run") or "",
+        "schedule_last_run": settings.get("schedule_last_run") or "",
         "notify_enabled": settings.get("notify_enabled", "false").lower() == "true",
         "email_notifications_enabled": settings.get("email_notifications_enabled", "true").lower() == "true",
         "notify_email": settings.get("notify_email") or "",
         "notify_min_importance": settings.get("notify_min_importance") or "high",
     }
+    if include_schedule_policy:
+        system = get_settings()
+        result.update(
+            {
+                "schedule_system_enabled": system.get("schedule_enabled", "false").lower() == "true",
+                "schedule_min_interval_minutes": SCHEDULE_MIN_INTERVAL_MINUTES,
+                "schedule_max_interval_minutes": SCHEDULE_MAX_INTERVAL_MINUTES,
+            }
+        )
+    return result
 
 
 def effective_settings(user_id: int) -> dict[str, str]:
@@ -1440,7 +1600,7 @@ def list_users() -> list[dict[str, Any]]:
         """
     )
     for user in users:
-        user.update(public_user_settings(user["id"]))
+        user.update(public_user_settings(user["id"], include_schedule_policy=False))
         user["session_count"] = query("SELECT COUNT(*) AS c FROM sessions WHERE user_id = ?", (user["id"],))[0]["c"]
     return users
 
@@ -1462,6 +1622,14 @@ def create_user(username: str, password_hash: str, display_name: str, role: str 
         (username, password_hash, display_name, role, "active", 1, "high", now, now),
     )
     _replace_topics(user_id, DEFAULT_USER_SETTINGS["schedule_keywords"])
+    now = _now()
+    execute(
+        """
+        INSERT INTO user_schedules (user_id, enabled, mode, interval_minutes, daily_time, updated_at)
+        VALUES (?, 1, 'interval', 30, '09:00', ?)
+        """,
+        (user_id, now),
+    )
     return get_user(user_id) or {}
 
 
@@ -1479,6 +1647,7 @@ def delete_user(user_id: int) -> bool:
     execute("DELETE FROM memories WHERE user_id = ?", (user_id,))
     execute("DELETE FROM user_topics WHERE user_id = ?", (user_id,))
     execute("DELETE FROM user_emails WHERE user_id = ?", (user_id,))
+    execute("DELETE FROM user_schedules WHERE user_id = ?", (user_id,))
     execute("DELETE FROM auth_tokens WHERE user_id = ?", (user_id,))
     execute("DELETE FROM crawl_jobs WHERE user_id = ?", (user_id,))
     execute("DELETE FROM users WHERE id = ?", (user_id,))

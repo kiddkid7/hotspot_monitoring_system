@@ -68,7 +68,19 @@ function addBubble(role, text) {
   const div = document.createElement("div");
   div.className = `bubble ${role}`;
   div.textContent = text;
-  $("chatLog").appendChild(div);
+  if (role === "agent") {
+    const row = document.createElement("div");
+    const avatar = document.createElement("img");
+    row.className = "agent-message";
+    avatar.className = "agent-avatar";
+    avatar.src = "/assets/assistant-robot.png";
+    avatar.alt = "智讯雷达助手";
+    row.appendChild(avatar);
+    row.appendChild(div);
+    $("chatLog").appendChild(row);
+  } else {
+    $("chatLog").appendChild(div);
+  }
   $("chatLog").scrollTop = $("chatLog").scrollHeight;
   return div;
 }
@@ -367,11 +379,8 @@ function renderWorkbenchReport(title, items) {
 
 function renderAvatar(el, user) {
   const name = user?.display_name || user?.username || "用";
-  if (user?.avatar) {
-    el.innerHTML = `<img src="${escapeHtml(user.avatar)}" alt="${escapeHtml(name)}" />`;
-  } else {
-    el.textContent = name.slice(0, 1);
-  }
+  const avatar = user?.avatar || "/assets/user-avatar.png";
+  el.innerHTML = `<img src="${escapeHtml(avatar)}" alt="${escapeHtml(name)}" />`;
 }
 
 function parseList(raw) {
@@ -402,10 +411,37 @@ function renderProfileTags() {
   renderTagList($("profileEmailTags"), state.profileEmails, "还没有接收邮箱");
 }
 
+function renderProfileScheduleFields() {
+  const isDaily = $("profileScheduleMode").value === "daily";
+  $("profileScheduleIntervalFields").classList.toggle("hidden", isDaily);
+  $("profileScheduleDailyField").classList.toggle("hidden", !isDaily);
+}
+
+function renderProfileScheduleToggle() {
+  const enabled = $("profileScheduleEnabled").checked;
+  const toggle = $("profileScheduleToggle");
+  toggle.classList.toggle("is-on", enabled);
+  toggle.classList.toggle("is-off", !enabled);
+  $("profileScheduleEnabledState").textContent = enabled ? "已开启" : "已关闭";
+}
+
 function fillProfile(settings) {
   state.profileTopics = parseList(settings.schedule_keywords);
   state.profileEmails = parseList(settings.notify_email);
   renderProfileTags();
+  $("profileScheduleEnabled").checked = Boolean(settings.schedule_enabled);
+  renderProfileScheduleToggle();
+  $("profileScheduleMode").value = settings.schedule_mode || "interval";
+  const interval = Number(settings.schedule_interval_minutes || 30);
+  $("profileScheduleHours").value = Math.floor(interval / 60);
+  $("profileScheduleMinutes").value = interval % 60;
+  $("profileScheduleDailyTime").value = settings.schedule_daily_time || "09:00";
+  renderProfileScheduleFields();
+  $("profileScheduleStatus").textContent = settings.schedule_system_enabled === false
+    ? "管理员暂时暂停了全局定时抓取；你的设置会保留。"
+    : settings.schedule_enabled
+      ? `下次抓取：${settings.schedule_next_run || "待计算"}`
+      : "当前未启用定时抓取。";
   $("profileNotifyEnabled").checked = Boolean(settings.notify_enabled);
   $("profileNotifyMinImportance").value = settings.notify_min_importance || "high";
   if (state.user) $("profileDisplayNameInput").value = state.user.display_name || state.user.username;
@@ -729,6 +765,10 @@ $("profileForm").addEventListener("submit", async (event) => {
     body: JSON.stringify({
       display_name: $("profileDisplayNameInput").value.trim(),
       schedule_keywords: state.profileTopics.join(","),
+      schedule_enabled: $("profileScheduleEnabled").checked,
+      schedule_mode: $("profileScheduleMode").value,
+      schedule_interval_minutes: Number($("profileScheduleHours").value || 0) * 60 + Number($("profileScheduleMinutes").value || 0),
+      schedule_daily_time: $("profileScheduleDailyTime").value,
       notify_enabled: $("profileNotifyEnabled").checked,
       notify_email: state.profileEmails.join(","),
       notify_min_importance: $("profileNotifyMinImportance").value,
@@ -744,6 +784,9 @@ $("profileForm").addEventListener("submit", async (event) => {
   $("profileHint").textContent = "个人信息已保存。";
   await refreshOverview();
 });
+
+$("profileScheduleMode").addEventListener("change", renderProfileScheduleFields);
+$("profileScheduleEnabled").addEventListener("change", renderProfileScheduleToggle);
 
 $("userMenuBtn").addEventListener("click", (event) => {
   event.stopPropagation();

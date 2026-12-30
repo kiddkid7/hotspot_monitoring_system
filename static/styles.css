@@ -129,6 +129,8 @@ main { padding: 24px; min-width: 0; }
 .bubble { max-width: 86%; padding: 10px 12px; border-radius: 12px; line-height: 1.55; white-space: pre-wrap; }
 .bubble.user { align-self: flex-end; background: var(--blue); color: #fff; }
 .bubble.agent { align-self: flex-start; background: var(--blue-soft); }
+.agent-message { display: flex; max-width: 90%; align-self: flex-start; align-items: flex-start; gap: 8px; }
+.agent-avatar { width: 32px; height: 32px; flex: 0 0 auto; border: 1px solid var(--line); border-radius: 50%; background: #fff; object-fit: cover; }
 .bubble.agent.streaming::after {
   content: "▍";
   margin-left: 2px;
@@ -196,6 +198,46 @@ main { padding: 24px; min-width: 0; }
   padding: 10px 12px;
 }
 .check-row { display: flex !important; align-items: center; gap: 8px; color: var(--text) !important; }
+.settings-form .profile-schedule-toggle {
+  display: flex;
+  min-height: 76px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border: 2px solid var(--line);
+  border-radius: 14px;
+  background: #f8fafc;
+  color: var(--text);
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+.settings-form .profile-schedule-toggle.is-on {
+  border-color: #2563eb;
+  background: #eff6ff;
+}
+.profile-schedule-toggle-copy { display: grid; gap: 4px; }
+.profile-schedule-toggle-copy strong { color: var(--text); font-size: 15px; }
+.profile-schedule-toggle-copy > span { color: var(--muted); font-size: 13px; }
+.profile-schedule-toggle-control { display: flex; flex-shrink: 0; align-items: center; gap: 10px; }
+.profile-schedule-toggle-state {
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #334155;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.profile-schedule-toggle.is-on .profile-schedule-toggle-state { background: #1d4ed8; color: #fff; }
+.settings-form .profile-schedule-toggle input[type="checkbox"] {
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border-radius: 5px;
+  background: #fff;
+  accent-color: #1d4ed8;
+}
 .form-actions { display: flex; gap: 8px; }
 .form-actions button[type="submit"] {
   padding: 8px 14px;
@@ -749,6 +791,7 @@ main { padding: 24px; min-width: 0; }
 .user-avatar img, .profile-avatar img {
   width: 100%;
   height: 100%;
+  background: #fff;
   object-fit: cover;
   display: block;
 }

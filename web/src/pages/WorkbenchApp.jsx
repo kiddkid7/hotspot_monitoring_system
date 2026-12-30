@@ -759,6 +759,14 @@ export default function WorkbenchApp() {
   const [topicSaving, setTopicSaving] = useState(false);
   const [selectedTopics, setSelectedTopics] = useState([]);
   const [topicInput, setTopicInput] = useState("");
+  const [scheduleEnabled, setScheduleEnabled] = useState(true);
+  const [scheduleMode, setScheduleMode] = useState("interval");
+  const [scheduleHours, setScheduleHours] = useState(0);
+  const [scheduleMinutes, setScheduleMinutes] = useState(30);
+  const [scheduleDailyTime, setScheduleDailyTime] = useState("09:00");
+  const [scheduleDirty, setScheduleDirty] = useState(false);
+  const [scheduleSaving, setScheduleSaving] = useState(false);
+  const [scheduleHint, setScheduleHint] = useState("");
   const [emailHint, setEmailHint] = useState("");
   const [emailSaving, setEmailSaving] = useState(false);
   const [notifyEnabled, setNotifyEnabled] = useState(false);
@@ -777,6 +785,14 @@ export default function WorkbenchApp() {
     }
     if (data.settings) {
       if (!editingTopic) setTopics(parseList(data.settings.schedule_keywords));
+      if (!scheduleDirty) {
+        setScheduleEnabled(Boolean(data.settings.schedule_enabled));
+        setScheduleMode(data.settings.schedule_mode || "interval");
+        const interval = Number(data.settings.schedule_interval_minutes || 30);
+        setScheduleHours(Math.floor(interval / 60));
+        setScheduleMinutes(interval % 60);
+        setScheduleDailyTime(data.settings.schedule_daily_time || "09:00");
+      }
       if (!profileDirty) {
         setNotifyEnabled(Boolean(data.settings.notify_enabled));
         setNotifyMin(data.settings.notify_min_importance || "high");
@@ -820,6 +836,51 @@ export default function WorkbenchApp() {
       return false;
     } finally {
       setTopicSaving(false);
+    }
+  }
+
+  async function persistSchedule(event) {
+    event.preventDefault();
+    const intervalHoursValid = Number.isInteger(Number(scheduleHours))
+      && Number(scheduleHours) >= 0
+      && Number(scheduleHours) <= 168;
+    const intervalMinutesValid = Number.isInteger(Number(scheduleMinutes))
+      && Number(scheduleMinutes) >= 0
+      && Number(scheduleMinutes) <= 59;
+    const interval = Number(scheduleHours) * 60 + Number(scheduleMinutes);
+    const minInterval = Number(overview.settings?.schedule_min_interval_minutes || 5);
+    const maxInterval = Number(overview.settings?.schedule_max_interval_minutes || 10080);
+    if (scheduleMode === "interval"
+      && (!intervalHoursValid || !intervalMinutesValid || interval < minInterval || interval > maxInterval)) {
+      setScheduleHint(`固定间隔需在 ${minInterval} 分钟到 ${maxInterval} 分钟之间。`);
+      return;
+    }
+
+    setScheduleSaving(true);
+    setScheduleHint("正在保存抓取频率…");
+    try {
+      const saved = await apiJson("/api/me/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          schedule_enabled: scheduleEnabled,
+          schedule_mode: scheduleMode,
+          schedule_interval_minutes: interval,
+          schedule_daily_time: scheduleDailyTime,
+        }),
+      });
+      setScheduleEnabled(Boolean(saved.schedule_enabled));
+      setScheduleMode(saved.schedule_mode || "interval");
+      setScheduleHours(Math.floor(Number(saved.schedule_interval_minutes || 30) / 60));
+      setScheduleMinutes(Number(saved.schedule_interval_minutes || 30) % 60);
+      setScheduleDailyTime(saved.schedule_daily_time || "09:00");
+      setScheduleDirty(false);
+      setScheduleHint("抓取频率已保存。");
+      await refreshOverview();
+    } catch (error) {
+      setScheduleHint(error.message || "保存抓取频率失败。");
+    } finally {
+      setScheduleSaving(false);
     }
   }
 
@@ -1194,11 +1255,25 @@ export default function WorkbenchApp() {
             <div className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-blue-100 bg-white">
               <div ref={chatRef} className="min-h-0 flex-1 overflow-auto p-4">
                 <div className="flex flex-col gap-3">
-                  {messages.map((item, index) => (
-                    <div key={`${item.role}-${index}`} className={`max-w-[80%] rounded-2xl px-4 py-3 text-sm leading-6 ${item.role === "user" ? "ml-auto bg-blue-700 text-white" : "bg-slate-50 text-slate-800"} ${item.streaming ? "opacity-90" : ""}`}>
-                      {item.content || (item.streaming ? "正在回复…" : "")}
-                    </div>
-                  ))}
+                  {messages.map((item, index) => {
+                    const content = item.content || (item.streaming ? "正在回复…" : "");
+                    return item.role === "user" ? (
+                      <div key={`${item.role}-${index}`} className={`ml-auto max-w-[80%] rounded-2xl bg-blue-700 px-4 py-3 text-sm leading-6 text-white ${item.streaming ? "opacity-90" : ""}`}>
+                        {content}
+                      </div>
+                    ) : (
+                      <div key={`${item.role}-${index}`} className="flex max-w-[90%] items-start gap-2">
+                        <img
+                          src="/assets/assistant-robot.png"
+                          alt="智讯雷达助手"
+                          className="h-8 w-8 shrink-0 rounded-full bg-white object-cover ring-1 ring-slate-200"
+                        />
+                        <div className={`min-w-0 rounded-2xl bg-slate-50 px-4 py-3 text-sm leading-6 text-slate-800 ${item.streaming ? "opacity-90" : ""}`}>
+                          {content}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
                 {!!hotspots.length && (
                   <div className="mt-5">
@@ -1268,7 +1343,142 @@ export default function WorkbenchApp() {
 
       {view === "tasks" && (
         <section>
-          <PageHead title="监测任务" description="在这里维护定时抓取的监测主题。已保存的主题会显示在下方列表中，可修改、删除，也可勾选后统一删除。" />
+          <PageHead title="监测任务" description="设置自己的抓取频率并维护监测主题；抓取频率只影响当前账号。" />
+          <form className="mb-4 rounded-2xl border border-blue-100 bg-white p-5" onSubmit={persistSchedule}>
+            <h3 className="font-medium text-slate-900">我的抓取频率</h3>
+            <p className="mt-1 text-sm text-slate-500">间隔范围为 {overview.settings?.schedule_min_interval_minutes || 5} 分钟至 {overview.settings?.schedule_max_interval_minutes || 10080} 分钟；每日定时按服务器本地时间执行。</p>
+            <label className={`mt-4 flex min-h-20 cursor-pointer items-center justify-between gap-4 rounded-2xl border-2 p-4 transition-colors ${scheduleEnabled ? "border-blue-500 bg-blue-50 shadow-sm" : "border-slate-300 bg-slate-50 hover:bg-slate-100"}`}>
+              <span className="flex min-w-0 items-center gap-3">
+                <span className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${scheduleEnabled ? "bg-blue-100 text-blue-700" : "bg-slate-200 text-slate-600"}`}>
+                  <Clock size={23} aria-hidden="true" />
+                </span>
+                <span>
+                  <strong className="block text-base text-slate-900">启用我的定时抓取</strong>
+                  <span className="mt-1 block text-sm leading-5 text-slate-600">
+                    {scheduleEnabled
+                      ? overview.settings?.schedule_system_enabled === false
+                        ? "个人计划已开启；管理员恢复全局调度后会继续自动抓取。"
+                        : "按下方设置的频率自动抓取热点。"
+                      : "开启后将按你设置的频率自动抓取热点。"}
+                  </span>
+                </span>
+              </span>
+              <span className="flex shrink-0 items-center gap-3">
+                <span className={`hidden rounded-full px-3 py-1 text-xs font-semibold sm:inline-flex ${scheduleEnabled ? "bg-blue-700 text-white" : "bg-slate-200 text-slate-700"}`}>
+                  {scheduleEnabled ? "已开启" : "已关闭"}
+                </span>
+                <span className="relative inline-flex">
+                  <input
+                    className="peer sr-only"
+                    type="checkbox"
+                    role="switch"
+                    aria-label="启用我的定时抓取"
+                    checked={scheduleEnabled}
+                    onChange={(event) => {
+                      setScheduleEnabled(event.target.checked);
+                      setScheduleDirty(true);
+                    }}
+                  />
+                  <span aria-hidden="true" className={`relative h-7 w-12 rounded-full transition-colors peer-focus-visible:ring-4 peer-focus-visible:ring-blue-200 ${scheduleEnabled ? "bg-blue-700" : "bg-slate-400"}`}>
+                    <span className={`absolute left-1 top-1 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${scheduleEnabled ? "translate-x-5" : "translate-x-0"}`} />
+                  </span>
+                </span>
+              </span>
+            </label>
+            {overview.settings?.schedule_system_enabled === false && (
+              <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-800" role="status">
+                管理员暂时暂停了全局定时抓取。你的频率设置会保留，并在恢复后继续生效。
+              </p>
+            )}
+            <fieldset className="mt-4">
+              <legend className="mb-2 text-sm font-medium text-slate-700">执行方式</legend>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {[
+                  ["interval", "固定间隔", "按设定的小时和分钟重复抓取"],
+                  ["daily", "每日定时", "每天在指定时刻抓取一次"],
+                ].map(([mode, title, description]) => (
+                  <label key={mode} className={`flex min-h-16 cursor-pointer items-start gap-3 rounded-xl border p-3 ${scheduleMode === mode ? "border-blue-400 bg-blue-50" : "border-slate-200"}`}>
+                    <input
+                      type="radio"
+                      name="user-schedule-mode"
+                      value={mode}
+                      checked={scheduleMode === mode}
+                      onChange={() => {
+                        setScheduleMode(mode);
+                        setScheduleDirty(true);
+                      }}
+                    />
+                    <span>
+                      <strong className="block text-slate-900">{title}</strong>
+                      <span className="text-sm text-slate-500">{description}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            {scheduleMode === "interval" ? (
+              <div className="mt-4 grid max-w-xl gap-3 sm:grid-cols-2">
+                <label className="text-sm font-medium text-slate-700">
+                  小时
+                  <input
+                    className={`${inputClass} mt-1`}
+                    type="number"
+                    min="0"
+                    max="168"
+                    step="1"
+                    value={scheduleHours}
+                    onChange={(event) => {
+                      setScheduleHours(event.target.value === "" ? "" : Number(event.target.value));
+                      setScheduleDirty(true);
+                    }}
+                  />
+                </label>
+                <label className="text-sm font-medium text-slate-700">
+                  分钟
+                  <input
+                    className={`${inputClass} mt-1`}
+                    type="number"
+                    min="0"
+                    max="59"
+                    step="1"
+                    value={scheduleMinutes}
+                    onChange={(event) => {
+                      setScheduleMinutes(event.target.value === "" ? "" : Number(event.target.value));
+                      setScheduleDirty(true);
+                    }}
+                  />
+                </label>
+              </div>
+            ) : (
+              <label className="mt-4 block max-w-xs text-sm font-medium text-slate-700">
+                每天运行时间
+                <input
+                  className={`${inputClass} mt-1`}
+                  type="time"
+                  step="60"
+                  value={scheduleDailyTime}
+                  onChange={(event) => {
+                    setScheduleDailyTime(event.target.value);
+                    setScheduleDirty(true);
+                  }}
+                />
+              </label>
+            )}
+            <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-sm text-slate-500" role="status">
+                {scheduleHint || (scheduleDirty
+                  ? "抓取频率有未保存的更改。"
+                  : scheduleEnabled && overview.settings?.schedule_system_enabled
+                    ? `下次抓取：${overview.settings.schedule_next_run || "待计算"}`
+                    : scheduleEnabled
+                      ? "个人计划已开启，等待管理员恢复全局调度。"
+                      : "个人定时抓取已关闭。")}
+              </p>
+              <button type="submit" className={`${buttonClass} w-full sm:w-auto`} disabled={scheduleSaving}>
+                {scheduleSaving ? "保存中…" : "保存频率设置"}
+              </button>
+            </div>
+          </form>
           <div className="mb-4 rounded-2xl border border-blue-100 bg-white p-5">
             <h3 className="font-medium text-slate-900">添加监测主题</h3>
             <p className="mt-1 text-sm text-slate-500">这些主题会作为热点发现的分类，添加后立即保存。</p>

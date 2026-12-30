@@ -79,6 +79,10 @@ class LoginRequest(BaseModel):
 class UserSettingsRequest(BaseModel):
     display_name: str | None = None
     schedule_keywords: str | None = None
+    schedule_enabled: bool | None = None
+    schedule_mode: str | None = None
+    schedule_interval_minutes: int | None = None
+    schedule_daily_time: str | None = None
     notify_enabled: bool | None = None
     notify_email: str | None = None
     notify_min_importance: str | None = None
@@ -115,9 +119,6 @@ class SettingsRequest(BaseModel):
 
 class ScheduleRequest(BaseModel):
     schedule_enabled: bool | None = None
-    schedule_interval_minutes: int | None = None
-    schedule_mode: str | None = None
-    schedule_daily_time: str | None = None
 
 
 class UserCreateRequest(BaseModel):
@@ -258,6 +259,44 @@ def put_my_settings(body: UserSettingsRequest, request: Request) -> dict:
         payload["notify_enabled"] = "true" if payload["notify_enabled"] else "false"
     if payload.get("schedule_keywords") is not None:
         payload["schedule_keywords"] = _normalize_keywords(payload["schedule_keywords"])
+    schedule_fields = {
+        "schedule_enabled",
+        "schedule_mode",
+        "schedule_interval_minutes",
+        "schedule_daily_time",
+    }
+    if any(payload.get(key) is not None for key in schedule_fields):
+        current = store.get_user_schedule(user["id"])
+        mode = payload.get("schedule_mode") or current.get("mode") or "interval"
+        if mode not in {"interval", "daily"}:
+            raise HTTPException(status_code=400, detail="抓取模式仅支持固定间隔或每日定时")
+        interval = payload.get("schedule_interval_minutes")
+        if interval is None:
+            interval = int(current.get("interval_minutes") or 30)
+        if not store.SCHEDULE_MIN_INTERVAL_MINUTES <= interval <= store.SCHEDULE_MAX_INTERVAL_MINUTES:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "抓取间隔必须在 "
+                    f"{store.SCHEDULE_MIN_INTERVAL_MINUTES} 到 "
+                    f"{store.SCHEDULE_MAX_INTERVAL_MINUTES} 分钟之间"
+                ),
+            )
+        daily_time = payload.get("schedule_daily_time") or current.get("daily_time") or "09:00"
+        try:
+            parsed_time = datetime.strptime(daily_time, "%H:%M")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="每日抓取时间必须使用 HH:MM 格式") from exc
+        if parsed_time.strftime("%H:%M") != daily_time:
+            raise HTTPException(status_code=400, detail="每日抓取时间必须使用 HH:MM 格式")
+        if payload.get("schedule_enabled") is not None:
+            payload["schedule_enabled"] = "true" if payload["schedule_enabled"] else "false"
+        if payload.get("schedule_mode") is not None:
+            payload["schedule_mode"] = mode
+        if payload.get("schedule_interval_minutes") is not None:
+            payload["schedule_interval_minutes"] = interval
+        if payload.get("schedule_daily_time") is not None:
+            payload["schedule_daily_time"] = daily_time
     if payload.get("notify_min_importance") and payload["notify_min_importance"] not in {"urgent", "high", "medium"}:
         raise HTTPException(status_code=400, detail="通知门槛无效")
     if payload.get("notify_email") is not None:
@@ -266,6 +305,8 @@ def put_my_settings(body: UserSettingsRequest, request: Request) -> dict:
     if display_name:
         store.update_user(user["id"], display_name=display_name)
     store.update_user_settings(user["id"], payload)
+    if any(payload.get(key) is not None for key in schedule_fields):
+        scheduler.refresh_user_next_run(user["id"])
     return store.public_user_settings(user["id"])
 
 
@@ -546,27 +587,9 @@ def put_schedule(body: ScheduleRequest, request: Request) -> dict:
     payload = body.model_dump()
     if payload.get("schedule_enabled") is not None:
         payload["schedule_enabled"] = "true" if payload["schedule_enabled"] else "false"
-    if payload.get("schedule_mode") is not None:
-        mode = payload["schedule_mode"].strip()
-        if mode not in {"interval", "daily"}:
-            raise HTTPException(status_code=400, detail="抓取模式仅支持 interval 或 daily")
-        payload["schedule_mode"] = mode
-    if payload.get("schedule_interval_minutes") is not None:
-        minutes = int(payload["schedule_interval_minutes"])
-        if not 5 <= minutes <= 10080:
-            raise HTTPException(status_code=400, detail="抓取间隔必须在 5 到 10080 分钟之间")
-        payload["schedule_interval_minutes"] = str(minutes)
-    if payload.get("schedule_daily_time") is not None:
-        daily_time = payload["schedule_daily_time"].strip()
-        try:
-            parsed_time = datetime.strptime(daily_time, "%H:%M")
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="每日抓取时间必须使用 HH:MM 格式") from exc
-        if parsed_time.strftime("%H:%M") != daily_time:
-            raise HTTPException(status_code=400, detail="每日抓取时间必须使用 HH:MM 格式")
-        payload["schedule_daily_time"] = daily_time
     store.update_settings(payload)
-    scheduler.refresh_next_run()
+    if payload.get("schedule_enabled") == "true":
+        scheduler.refresh_all_user_next_runs(reset=True)
     return scheduler.status()
 
 
