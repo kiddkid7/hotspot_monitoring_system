@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import store
-from .agent import SOURCE_PLAN
+from .agent import SOURCE_PLAN, _summarize_hotspots
 from .logutil import get_logger, log_items
 from .notify import notify_hotspots
 from .tools import analyze_hotspots, expand_query, generate_report, merge_search_items, search_source
@@ -81,6 +81,7 @@ async def run_user_crawl(user: dict[str, Any], trigger_type: str = "schedule") -
                 if not item.get("url") or item.get("url") not in seen_urls
             ]
             report_items = fresh_items or items
+            await _summarize_hotspots(report_items)
             report = generate_report(
                 keyword,
                 report_items,

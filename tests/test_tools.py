@@ -13,14 +13,19 @@ class ParseSearchResultsTests(unittest.TestCase):
           <h2><a href="https://deepseek.com/news">DeepSeek 新模型发布</a></h2>
           <div class="b_caption"><p>介绍模型能力与开源计划。</p></div>
         </li>
+        <li class="b_algo">
+          <h2><a href="https://anthropic.com/news">Claude 新动态</a></h2>
+        </li>
         """
 
         items = tools.parse_search_results("bing", html, ["DeepSeek"])
 
-        self.assertEqual(len(items), 1)
+        self.assertEqual(len(items), 2)
         self.assertEqual(items[0]["source"], "deepseek.com")
         self.assertEqual(items[0]["content"], "介绍模型能力与开源计划。")
         self.assertEqual(items[0]["search_provider"], "bing")
+        self.assertEqual(items[0]["source_rank"], 1)
+        self.assertEqual(items[1]["source_rank"], 2)
         self.assertTrue(items[0]["live"])
 
     def test_hotspot_summary_keeps_full_search_snippet(self):
@@ -198,6 +203,76 @@ class ParseSearchResultsTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["content"], "更完整的搜索结果摘要")
         self.assertEqual(items[0]["discovered_by"], ["bing", "sogou"])
+
+    def test_merge_preserves_best_rank_per_search_provider(self):
+        items = tools.merge_search_items(
+            [
+                {
+                    "url": "https://example.com/story",
+                    "title": "行业动态",
+                    "search_provider": "bing",
+                    "source_rank": 5,
+                    "discovered_by": ["bing"],
+                },
+                {
+                    "url": "https://example.com/story",
+                    "title": "行业动态",
+                    "search_provider": "bing",
+                    "source_rank": 2,
+                    "discovered_by": ["bing"],
+                },
+                {
+                    "url": "https://example.com/story",
+                    "title": "行业动态",
+                    "search_provider": "sogou",
+                    "source_rank": 3,
+                    "discovered_by": ["sogou"],
+                },
+            ]
+        )
+
+        self.assertEqual(items[0]["source_ranks"], {"bing": 2, "sogou": 3})
+
+    def test_rank_rewards_cross_source_support_and_search_position(self):
+        result = tools.analyze_hotspots(
+            "AI",
+            [
+                {
+                    "title": "行业动态",
+                    "content": "AI 行业消息",
+                    "discovered_by": ["bing"],
+                    "source_ranks": {"bing": 10},
+                    "live": True,
+                },
+                {
+                    "title": "行业动态",
+                    "content": "AI 行业消息",
+                    "discovered_by": ["bing", "sogou"],
+                    "source_ranks": {"bing": 1, "sogou": 2},
+                    "live": True,
+                },
+            ],
+        )
+
+        corroborated, single_source = result["items"]
+        self.assertGreater(corroborated["relevance"], single_source["relevance"])
+        self.assertEqual(corroborated["corroboration_bonus"], 4)
+        self.assertEqual(corroborated["position_bonus"], 6)
+        self.assertEqual(single_source["keyword_relevance"], corroborated["keyword_relevance"])
+
+    def test_explicit_urgent_language_does_not_require_unavailable_engagement_data(self):
+        result = tools.analyze_hotspots(
+            "AI",
+            [
+                {
+                    "title": "AI 服务中断：紧急处理进展",
+                    "content": "AI 服务中断",
+                    "live": True,
+                }
+            ],
+        )
+
+        self.assertEqual(result["items"][0]["importance"], "urgent")
 
     def test_report_identifies_unavailable_search_channels(self):
         report = tools.generate_report(

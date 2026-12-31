@@ -355,7 +355,7 @@ def parse_search_results(provider: str, html: str, queries: list[str]) -> list[d
     parser.feed(html)
     items = []
     seen_urls: set[str] = set()
-    for container in _result_containers(parser.root, provider):
+    for source_rank, container in enumerate(_result_containers(parser.root, provider), start=1):
         title, raw_url = _result_title(container, provider)
         url = _unwrap_result_url(raw_url, provider)
         source = _publisher(url, provider)
@@ -373,6 +373,7 @@ def parse_search_results(provider: str, html: str, queries: list[str]) -> list[d
                 "tags": queries,
                 "search_provider": provider,
                 "discovered_by": [provider],
+                "source_rank": source_rank,
                 "live": True,
             }
         )
@@ -465,14 +466,39 @@ def merge_search_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         key = item.get("url") or item.get("title") or ""
         if not key:
             continue
+        item_ranks = {
+            str(provider): int(rank)
+            for provider, rank in (item.get("source_ranks") or {}).items()
+            if str(provider) in SEARCH_PROVIDERS
+            and isinstance(rank, int)
+            and not isinstance(rank, bool)
+            and rank > 0
+        } if isinstance(item.get("source_ranks"), dict) else {}
+        provider = item.get("search_provider")
+        source_rank = item.get("source_rank")
+        if (
+            provider in SEARCH_PROVIDERS
+            and isinstance(source_rank, int)
+            and not isinstance(source_rank, bool)
+            and source_rank > 0
+        ):
+            item_ranks[provider] = min(item_ranks.get(provider, source_rank), source_rank)
         if key not in merged:
-            merged[key] = {**item, "discovered_by": list(item.get("discovered_by") or [])}
+            merged[key] = {
+                **item,
+                "discovered_by": list(item.get("discovered_by") or []),
+                "source_ranks": item_ranks,
+            }
             continue
         current = merged[key]
         providers = list(dict.fromkeys(current.get("discovered_by", []) + item.get("discovered_by", [])))
+        ranks = current.setdefault("source_ranks", {})
+        for source, rank in item_ranks.items():
+            ranks[source] = min(ranks.get(source, rank), rank)
         if len(item.get("content") or "") > len(current.get("content") or ""):
             current.update(item)
         current["discovered_by"] = providers
+        current["source_ranks"] = ranks
     return list(merged.values())
 
 
@@ -493,15 +519,53 @@ def analyze_hotspots(keyword: str, items: list[dict[str, Any]]) -> dict[str, Any
             relevance += 8
         if item.get("live"):
             relevance += 5
-        relevance = max(0, min(98, relevance))
+
+        providers = item.get("discovered_by") or (
+            [item.get("search_provider")] if item.get("search_provider") else []
+        )
+        if isinstance(providers, str):
+            providers = providers.split(",")
+        provider_count = len({provider for provider in providers if provider in SEARCH_PROVIDERS})
+        corroboration_bonus = min(8, max(0, provider_count - 1) * 4)
+
+        source_ranks = item.get("source_ranks")
+        if not isinstance(source_ranks, dict):
+            source_ranks = {}
+        source_rank = item.get("source_rank")
+        provider = item.get("search_provider")
+        if (
+            provider in SEARCH_PROVIDERS
+            and isinstance(source_rank, int)
+            and not isinstance(source_rank, bool)
+            and source_rank > 0
+        ):
+            source_ranks = {**source_ranks, provider: source_rank}
+        valid_ranks = [
+            rank
+            for source, rank in source_ranks.items()
+            if source in SEARCH_PROVIDERS
+            and isinstance(rank, int)
+            and not isinstance(rank, bool)
+            and 1 <= rank <= 10
+        ]
+        best_rank = min(valid_ranks, default=None)
+        position_bonus = round((10 - best_rank) / 9 * 6) if best_rank is not None else 0
+        keyword_relevance = max(0, min(98, relevance))
+        relevance = min(
+            100,
+            round(keyword_relevance * 0.85 + corroboration_bonus + position_bonus),
+        )
+
         is_real = not spam
         if not is_real:
             importance = "low"
-        elif relevance >= 80 and item.get("engagement", 0) >= 4000:
-            importance = "urgent" if "发布" in title or "更新" in title else "high"
-        elif relevance >= 65:
+        elif keyword_relevance >= 80 and any(
+            marker in title for marker in ("紧急", "重大事故", "数据泄露", "服务中断")
+        ):
+            importance = "urgent"
+        elif keyword_relevance >= 65:
             importance = "high"
-        elif relevance >= 45:
+        elif keyword_relevance >= 45:
             importance = "medium"
         else:
             importance = "low"
@@ -511,6 +575,9 @@ def analyze_hotspots(keyword: str, items: list[dict[str, Any]]) -> dict[str, Any
                 **item,
                 "is_real": is_real,
                 "relevance": relevance,
+                "keyword_relevance": keyword_relevance,
+                "corroboration_bonus": corroboration_bonus,
+                "position_bonus": position_bonus,
                 "importance": importance,
                 "summary": summary,
                 "keyword_mentioned": mentioned,

@@ -702,6 +702,25 @@ def clear_session_hotspots(session_id: int) -> None:
     execute("DELETE FROM hotspots WHERE session_id = ?", (session_id,))
 
 
+def count_user_hotspots(user_id: int) -> int:
+    rows = query("SELECT COUNT(*) AS count FROM hotspots WHERE user_id = ?", (user_id,))
+    return int(rows[0]["count"]) if rows else 0
+
+
+def clear_user_hotspots(user_id: int) -> int:
+    with _lock:
+        conn = connect()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(_sql("DELETE FROM hotspots WHERE user_id = ?"), (user_id,))
+                deleted = int(cursor.rowcount or 0)
+            conn.commit()
+            return deleted
+        except Exception:
+            conn.rollback()
+            raise
+
+
 def save_hotspots(
     session_id: int,
     items: list[dict[str, Any]],

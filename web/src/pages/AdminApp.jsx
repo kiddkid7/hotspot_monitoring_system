@@ -36,8 +36,11 @@ export default function AdminApp() {
   const [scheduleSaving, setScheduleSaving] = useState(false);
   const [scheduleDirty, setScheduleDirty] = useState(false);
   const [scheduleHint, setScheduleHint] = useState("");
+  const [scheduleRunPending, setScheduleRunPending] = useState(false);
+  const [scheduleRunMessage, setScheduleRunMessage] = useState("");
   const [userHint, setUserHint] = useState("");
   const [emailToggleUserId, setEmailToggleUserId] = useState(null);
+  const [clearHotspotsUserId, setClearHotspotsUserId] = useState(null);
   const [newUser, setNewUser] = useState({ username: "", display_name: "", password: "", role: "user" });
   const [editUser, setEditUser] = useState({ id: null, username: "", display_name: "", role: "user", status: "active", password: "" });
   const [userDialog, setUserDialog] = useState(null);
@@ -162,6 +165,29 @@ export default function AdminApp() {
       setUserHint(error.message);
     } finally {
       setEmailToggleUserId(null);
+    }
+  }
+
+  async function clearUserHotspots(item) {
+    if (clearHotspotsUserId !== null) return;
+    setClearHotspotsUserId(item.id);
+    setUserHint("");
+    try {
+      const { count } = await apiJson(`/api/admin/users/${item.id}/hotspots/count`);
+      if (!count) {
+        setUserHint(`${item.username} 当前没有热点记录。`);
+        return;
+      }
+      if (!window.confirm(
+        `${item.username} 当前有 ${count} 条热点记录。确定清空吗？此操作不会删除会话、简报或通知。`,
+      )) return;
+      const result = await apiJson(`/api/admin/users/${item.id}/hotspots`, { method: "DELETE" });
+      setUserHint(`已清空 ${item.username} 的 ${result.deleted} 条热点记录；会话、简报和通知未删除。`);
+      await refreshAdmin();
+    } catch (error) {
+      setUserHint(error.message);
+    } finally {
+      setClearHotspotsUserId(null);
     }
   }
 
@@ -434,7 +460,7 @@ export default function AdminApp() {
 
       {view === "users" && (
         <section>
-          <PageHead title="用户管理" description="在表格中查看账号和通知偏好，可通过弹窗新增或编辑用户，也可勾选后统一删除。" />
+          <PageHead title="用户管理" description="可清空指定用户的热点记录；该操作不会删除会话、简报或通知。用户账号支持单独编辑或删除。" />
           <div className="mb-3 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
             <form
               className="flex w-full flex-col gap-2 sm:flex-row sm:items-center md:max-w-xl"
@@ -462,7 +488,7 @@ export default function AdminApp() {
               </button>
             </div>
           </div>
-          {userHint && !userDialog && <p className="mb-3 text-sm text-slate-500">{userHint}</p>}
+          {userHint && !userDialog && <p className="mb-3 text-sm text-slate-500" role="status" aria-live="polite">{userHint}</p>}
           <div className="max-h-[62vh] overflow-auto rounded-2xl border border-slate-200 bg-white">
             <table className="min-w-full whitespace-nowrap text-left text-sm">
               <thead className="bg-slate-50 text-slate-500">
@@ -554,6 +580,14 @@ export default function AdminApp() {
                           }}
                         >
                           编辑
+                        </button>
+                        <button
+                          type="button"
+                          className={`${ghostButtonClass} disabled:cursor-not-allowed disabled:opacity-50`}
+                          disabled={clearHotspotsUserId !== null}
+                          onClick={() => clearUserHotspots(item)}
+                        >
+                          {clearHotspotsUserId === item.id ? "清理中…" : "清空热点"}
                         </button>
                         <button
                           type="button"
@@ -882,16 +916,34 @@ export default function AdminApp() {
               <PageHead
                 title="调度配置"
                 description="每位用户在前台自行设置抓取频率。管理员可暂停或恢复全局定时任务，并查看系统频率边界。"
-                actions={<button type="button" className={ghostButtonClass} onClick={async () => {
-                  setScheduleHint("正在为所有启用账号执行一次抓取…");
-                  try {
-                    const result = await apiJson("/api/schedule/run", { method: "POST" });
-                    setScheduleHint(result.message || "抓取完成。");
-                    await refreshAdmin();
-                  } catch (error) {
-                    setScheduleHint(error.message);
-                  }
-                }}>立即抓取一次</button>}
+                actions={
+                  <div className="flex flex-wrap items-center gap-3" aria-busy={scheduleRunPending}>
+                    <p className="text-sm text-slate-600" role="status" aria-live="polite">
+                      {scheduleRunMessage}
+                    </p>
+                    <button
+                      type="button"
+                      className={`${ghostButtonClass} disabled:cursor-not-allowed disabled:opacity-50`}
+                      disabled={scheduleRunPending}
+                      onClick={async () => {
+                        if (scheduleRunPending) return;
+                        setScheduleRunPending(true);
+                        setScheduleRunMessage("正在为所有启用账号执行一次抓取…");
+                        try {
+                          const result = await apiJson("/api/schedule/run", { method: "POST" });
+                          setScheduleRunMessage(result.message || "抓取完成。");
+                          await refreshAdmin();
+                        } catch (error) {
+                          setScheduleRunMessage(error.message);
+                        } finally {
+                          setScheduleRunPending(false);
+                        }
+                      }}
+                    >
+                      {scheduleRunPending ? "抓取中…" : "立即抓取一次"}
+                    </button>
+                  </div>
+                }
               />
               <BentoGrid className="mb-4 max-w-none md:auto-rows-auto md:grid-cols-4">
                 <StatCard label="定时状态" value={data.schedule?.running ? "抓取中" : data.schedule?.enabled ? "运行中" : "已暂停"} />

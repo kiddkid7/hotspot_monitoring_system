@@ -620,6 +620,23 @@ def admin_user_detail(user_id: int, request: Request) -> dict:
     return {"user": public}
 
 
+@app.get("/api/admin/users/{user_id}/hotspots/count")
+def admin_user_hotspot_count(user_id: int, request: Request) -> dict:
+    auth.require_admin(request)
+    if not store.get_user(user_id):
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return {"count": store.count_user_hotspots(user_id)}
+
+
+@app.delete("/api/admin/users/{user_id}/hotspots")
+def admin_clear_user_hotspots(user_id: int, request: Request) -> dict:
+    auth.require_admin(request)
+    if not store.get_user(user_id):
+        raise HTTPException(status_code=404, detail="用户不存在")
+    deleted = store.clear_user_hotspots(user_id)
+    return {"ok": True, "deleted": deleted}
+
+
 @app.post("/api/admin/users")
 def admin_create_user(body: UserCreateRequest, request: Request) -> dict:
     auth.require_admin(request)

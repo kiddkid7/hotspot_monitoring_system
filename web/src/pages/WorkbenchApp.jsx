@@ -301,7 +301,6 @@ function ReportsView({ briefings, topics, loading, onOpenTasks }) {
   const [timeFilter, setTimeFilter] = useState("");
   const [realFilter, setRealFilter] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(true);
-  const [expandedId, setExpandedId] = useState(null);
 
   const currentBriefing = topicFilter ? briefings.find((item) => item.topic === topicFilter) : null;
   const allHotspots = useMemo(() => {
@@ -359,13 +358,11 @@ function ReportsView({ briefings, topics, loading, onOpenTasks }) {
     setTimeFilter("");
     setRealFilter("");
     setSortKey("time");
-    setExpandedId(null);
   }
 
   function selectTopic(topic) {
     setTopicFilter(topic);
     setSourceFilter("");
-    setExpandedId(null);
   }
 
   if (!briefings.length) {
@@ -482,7 +479,6 @@ function ReportsView({ briefings, topics, loading, onOpenTasks }) {
 
       <div className="flex flex-col gap-3">
         {visibleHotspots.map((item) => {
-          const expanded = expandedId === item.id;
           const summary = channelOnlyText(cleanText(item.summary || ""));
           return (
             <article key={item.id || `${item.title}-${item.created_at}`} className="rounded-2xl border border-blue-100 bg-white p-4 shadow-sm">
@@ -499,19 +495,14 @@ function ReportsView({ briefings, topics, loading, onOpenTasks }) {
               </div>
               <h4 className="text-base font-semibold leading-7 text-slate-900">{channelOnlyText(cleanText(item.title))}</h4>
               {summary && (
-                <p className="mt-2 text-sm leading-6 text-slate-600">
+                <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-slate-600">
                   <span className="mr-2 text-xs font-medium text-blue-700">AI 摘要</span>
-                  {expanded || summary.length <= 90 ? summary : `${summary.slice(0, 90)}…`}
+                  {summary}
                 </p>
               )}
               <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-slate-500">
                 <span>发现于 {item.created_at || "未知时间"}</span>
                 <OriginalLink className="text-blue-700" url={item.url} />
-                {summary.length > 90 && (
-                  <button type="button" className="cursor-pointer text-blue-700" onClick={() => setExpandedId(expanded ? null : item.id)}>
-                    {expanded ? "收起摘要" : "展开摘要"}
-                  </button>
-                )}
               </div>
             </article>
           );
