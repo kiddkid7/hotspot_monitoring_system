@@ -17,6 +17,11 @@ SCHEDULE_MAX_INTERVAL_MINUTES = 10080
 _lock = threading.RLock()
 _conn = None
 
+
+class UserActivityInProgressError(RuntimeError):
+    """Raised when account activity cannot be cleared during a running crawl."""
+
+
 DEFAULT_USER_SETTINGS = {
     "schedule_keywords": "AI,大模型,DeepSeek,Claude,智能体",
     "schedule_enabled": "true",
@@ -702,18 +707,69 @@ def clear_session_hotspots(session_id: int) -> None:
     execute("DELETE FROM hotspots WHERE session_id = ?", (session_id,))
 
 
-def count_user_hotspots(user_id: int) -> int:
-    rows = query("SELECT COUNT(*) AS count FROM hotspots WHERE user_id = ?", (user_id,))
-    return int(rows[0]["count"]) if rows else 0
+_USER_ACTIVITY_COUNTS_SQL = """
+    SELECT
+      (SELECT COUNT(*) FROM hotspots WHERE user_id = ?) AS hotspots,
+      (SELECT COUNT(*) FROM sessions WHERE user_id = ?) AS sessions,
+      (SELECT COUNT(*) FROM messages m JOIN sessions s ON s.id = m.session_id WHERE s.user_id = ?) AS messages,
+      (SELECT COUNT(*) FROM steps st JOIN sessions s ON s.id = st.session_id WHERE s.user_id = ?) AS steps,
+      (SELECT COUNT(*) FROM tasks WHERE user_id = ?) AS tasks,
+      (SELECT COUNT(*) FROM reports WHERE user_id = ?) AS reports,
+      (SELECT COUNT(*) FROM notifications WHERE user_id = ?) AS notifications,
+      (SELECT COUNT(*) FROM crawl_jobs WHERE user_id = ?) AS crawl_jobs,
+      (SELECT COUNT(*) FROM memories WHERE user_id = ?) AS memories
+"""
+_USER_ACTIVITY_COUNT_KEYS = (
+    "hotspots",
+    "sessions",
+    "messages",
+    "steps",
+    "tasks",
+    "reports",
+    "notifications",
+    "crawl_jobs",
+    "memories",
+)
+_USER_ACTIVITY_DELETE_SQL = (
+    ("hotspots", "DELETE FROM hotspots WHERE user_id = ?"),
+    ("reports", "DELETE FROM reports WHERE user_id = ?"),
+    ("notifications", "DELETE FROM notifications WHERE user_id = ?"),
+    (
+        "messages",
+        "DELETE FROM messages WHERE session_id IN (SELECT id FROM sessions WHERE user_id = ?)",
+    ),
+    (
+        "steps",
+        "DELETE FROM steps WHERE session_id IN (SELECT id FROM sessions WHERE user_id = ?)",
+    ),
+    ("tasks", "DELETE FROM tasks WHERE user_id = ?"),
+    ("sessions", "DELETE FROM sessions WHERE user_id = ?"),
+    ("crawl_jobs", "DELETE FROM crawl_jobs WHERE user_id = ?"),
+    ("memories", "DELETE FROM memories WHERE user_id = ?"),
+)
 
 
-def clear_user_hotspots(user_id: int) -> int:
+def count_user_activity_data(user_id: int) -> dict[str, int]:
+    rows = query(_USER_ACTIVITY_COUNTS_SQL, (user_id,) * len(_USER_ACTIVITY_COUNT_KEYS))
+    row = rows[0] if rows else {}
+    return {key: int(row.get(key) or 0) for key in _USER_ACTIVITY_COUNT_KEYS}
+
+
+def clear_user_activity_data(user_id: int) -> dict[str, int]:
     with _lock:
         conn = connect()
         try:
             with conn.cursor() as cursor:
-                cursor.execute(_sql("DELETE FROM hotspots WHERE user_id = ?"), (user_id,))
-                deleted = int(cursor.rowcount or 0)
+                cursor.execute(
+                    _sql("SELECT id FROM crawl_jobs WHERE user_id = ? AND status = ? LIMIT 1 FOR UPDATE"),
+                    (user_id, "running"),
+                )
+                if cursor.fetchone():
+                    raise UserActivityInProgressError("该账号有抓取任务正在运行，请任务结束后再清空数据")
+                deleted = {}
+                for key, statement in _USER_ACTIVITY_DELETE_SQL:
+                    cursor.execute(_sql(statement), (user_id,))
+                    deleted[key] = int(cursor.rowcount or 0)
             conn.commit()
             return deleted
         except Exception:

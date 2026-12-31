@@ -25,6 +25,18 @@ import {
   parseList,
 } from "@/lib/format";
 
+const USER_ACTIVITY_LABEL = {
+  hotspots: "热点",
+  sessions: "会话",
+  messages: "消息",
+  steps: "执行步骤",
+  tasks: "跟踪任务",
+  reports: "简报",
+  notifications: "通知/邮件记录",
+  crawl_jobs: "抓取记录",
+  memories: "记忆",
+};
+
 export default function AdminApp() {
   const [view, setView] = useState("overview");
   const [taskTab, setTaskTab] = useState("schedule");
@@ -40,7 +52,7 @@ export default function AdminApp() {
   const [scheduleRunMessage, setScheduleRunMessage] = useState("");
   const [userHint, setUserHint] = useState("");
   const [emailToggleUserId, setEmailToggleUserId] = useState(null);
-  const [clearHotspotsUserId, setClearHotspotsUserId] = useState(null);
+  const [clearUserDataUserId, setClearUserDataUserId] = useState(null);
   const [newUser, setNewUser] = useState({ username: "", display_name: "", password: "", role: "user" });
   const [editUser, setEditUser] = useState({ id: null, username: "", display_name: "", role: "user", status: "active", password: "" });
   const [userDialog, setUserDialog] = useState(null);
@@ -168,26 +180,34 @@ export default function AdminApp() {
     }
   }
 
-  async function clearUserHotspots(item) {
-    if (clearHotspotsUserId !== null) return;
-    setClearHotspotsUserId(item.id);
+  async function clearUserData(item) {
+    if (clearUserDataUserId !== null) return;
+    setClearUserDataUserId(item.id);
     setUserHint("");
     try {
-      const { count } = await apiJson(`/api/admin/users/${item.id}/hotspots/count`);
-      if (!count) {
-        setUserHint(`${item.username} 当前没有热点记录。`);
+      const { counts } = await apiJson(`/api/admin/users/${item.id}/data/count`);
+      const summary = Object.entries(counts)
+        .filter(([, count]) => count > 0)
+        .map(([key, count]) => `${USER_ACTIVITY_LABEL[key] || key} ${count} 条`)
+        .join("、");
+      if (!summary) {
+        setUserHint(`${item.username} 当前没有可清理的活动数据。`);
         return;
       }
       if (!window.confirm(
-        `${item.username} 当前有 ${count} 条热点记录。确定清空吗？此操作不会删除会话、简报或通知。`,
+        `确定清空账号 ${item.username} 的活动数据吗？\n\n将删除：${summary}。\n\n账号、个人资料、登录状态、监测主题、抓取计划、通知设置和邮箱配置会保留。此操作不可撤销。`,
       )) return;
-      const result = await apiJson(`/api/admin/users/${item.id}/hotspots`, { method: "DELETE" });
-      setUserHint(`已清空 ${item.username} 的 ${result.deleted} 条热点记录；会话、简报和通知未删除。`);
+      const result = await apiJson(`/api/admin/users/${item.id}/data`, { method: "DELETE" });
+      const deleted = Object.entries(result.deleted || {})
+        .filter(([, count]) => count > 0)
+        .map(([key, count]) => `${USER_ACTIVITY_LABEL[key] || key} ${count} 条`)
+        .join("、");
+      setUserHint(`已清空 ${item.username} 的活动数据：${deleted || "无记录"}。账号及个人配置已保留。`);
       await refreshAdmin();
     } catch (error) {
       setUserHint(error.message);
     } finally {
-      setClearHotspotsUserId(null);
+      setClearUserDataUserId(null);
     }
   }
 
@@ -584,10 +604,10 @@ export default function AdminApp() {
                         <button
                           type="button"
                           className={`${ghostButtonClass} disabled:cursor-not-allowed disabled:opacity-50`}
-                          disabled={clearHotspotsUserId !== null}
-                          onClick={() => clearUserHotspots(item)}
+                          disabled={clearUserDataUserId !== null}
+                          onClick={() => clearUserData(item)}
                         >
-                          {clearHotspotsUserId === item.id ? "清理中…" : "清空热点"}
+                          {clearUserDataUserId === item.id ? "清理中…" : "清空数据"}
                         </button>
                         <button
                           type="button"

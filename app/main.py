@@ -620,20 +620,23 @@ def admin_user_detail(user_id: int, request: Request) -> dict:
     return {"user": public}
 
 
-@app.get("/api/admin/users/{user_id}/hotspots/count")
-def admin_user_hotspot_count(user_id: int, request: Request) -> dict:
+@app.get("/api/admin/users/{user_id}/data/count")
+def admin_user_activity_count(user_id: int, request: Request) -> dict:
     auth.require_admin(request)
     if not store.get_user(user_id):
         raise HTTPException(status_code=404, detail="用户不存在")
-    return {"count": store.count_user_hotspots(user_id)}
+    return {"counts": store.count_user_activity_data(user_id)}
 
 
-@app.delete("/api/admin/users/{user_id}/hotspots")
-def admin_clear_user_hotspots(user_id: int, request: Request) -> dict:
+@app.delete("/api/admin/users/{user_id}/data")
+def admin_clear_user_activity(user_id: int, request: Request) -> dict:
     auth.require_admin(request)
     if not store.get_user(user_id):
         raise HTTPException(status_code=404, detail="用户不存在")
-    deleted = store.clear_user_hotspots(user_id)
+    try:
+        deleted = store.clear_user_activity_data(user_id)
+    except store.UserActivityInProgressError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"ok": True, "deleted": deleted}
 
 
