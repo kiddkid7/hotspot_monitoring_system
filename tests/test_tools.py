@@ -121,6 +121,20 @@ class ParseSearchResultsTests(unittest.TestCase):
 
         self.assertEqual(tools.parse_search_results("bing", html, ["AI"]), [])
 
+    def test_classify_publisher_and_parse_engagement(self):
+        self.assertEqual(tools.classify_publisher("deepseek.com")[0], "official")
+        self.assertEqual(tools.classify_publisher("techcrunch.com")[0], "official")
+        self.assertEqual(tools.classify_publisher("bilibili.com")[0], "platform")
+        metrics = tools.parse_engagement_metrics("大模型解读", "12.4万次播放 · 点赞 3200 · 收藏 800 · 评论 180")
+        self.assertEqual(metrics["view_count"], 124000)
+        self.assertEqual(metrics["like_count"], 3200)
+        self.assertEqual(metrics["favorite_count"], 800)
+        self.assertEqual(metrics["comment_count"], 180)
+        self.assertEqual(
+            tools.compute_engagement_score(metrics, "platform"),
+            round(124000 * 0.2 + 3200 + 800 * 1.5 + 180 * 2),
+        )
+
     def test_source_channels_use_crawlers_and_direct_social_platforms(self):
         item = {
             "url": "https://twitter.com/example/status/1",
@@ -155,7 +169,10 @@ class ParseSearchResultsTests(unittest.TestCase):
             ],
         )
 
-        self.assertEqual(execute.call_args.args[1][5], "bing,sogou,x")
+        params = execute.call_args.args[1]
+        self.assertEqual(params[9], "bing,sogou")
+        self.assertEqual(params[6], "platform")
+        self.assertEqual(params[7], "x.com")
 
     def test_briefing_uses_acquisition_channels_instead_of_publisher_domains(self):
         briefing = tools.compose_briefing(
@@ -176,7 +193,8 @@ class ParseSearchResultsTests(unittest.TestCase):
             ],
         )
 
-        self.assertIn("Hacker News、媒体监测抓取", briefing["summary"])
+        self.assertIn("官网", briefing["summary"])
+        self.assertIn("平台", briefing["summary"])
         self.assertNotIn("ycombinator.com", briefing["summary"])
         self.assertNotIn("about.fb.com", briefing["summary"])
 
@@ -260,6 +278,61 @@ class ParseSearchResultsTests(unittest.TestCase):
         self.assertEqual(corroborated["position_bonus"], 6)
         self.assertEqual(single_source["keyword_relevance"], corroborated["keyword_relevance"])
 
+    def test_importance_spreads_across_relevance_and_heat(self):
+        medium = tools.analyze_hotspots(
+            "智能体",
+            [
+                {
+                    "title": "智能体上手体验",
+                    "content": "介绍个人智能体工作站的实际体验。",
+                    "live": True,
+                    "source_rank": 8,
+                    "search_provider": "bilibili",
+                    "discovered_by": ["bilibili"],
+                }
+            ],
+        )
+        high = tools.analyze_hotspots(
+            "智能体",
+            [
+                {
+                    "title": "智能体平台发布重大更新",
+                    "content": "智能体平台发布重大更新并开放接口。",
+                    "live": True,
+                    "engagement_score": 5000,
+                    "source_rank": 1,
+                    "search_provider": "bilibili",
+                    "discovered_by": ["bilibili"],
+                }
+            ],
+        )
+
+        self.assertEqual(medium["items"][0]["importance"], "medium")
+        self.assertEqual(high["items"][0]["importance"], "high")
+
+    def test_zhihu_openapi_items_keep_vote_and_comment_counts(self):
+        items = tools._zhihu_openapi_items(
+            {
+                "Data": {
+                    "Items": [
+                        {
+                            "Title": "如何理解智能体",
+                            "ContentText": "文章讨论了智能体的定义与工具调用。",
+                            "Url": "https://zhuanlan.zhihu.com/p/123?utm_source=openapi",
+                            "VoteUpCount": 128,
+                            "CommentCount": 15,
+                        }
+                    ]
+                }
+            }
+        )
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["url"], "https://zhuanlan.zhihu.com/p/123")
+        self.assertEqual(items[0]["like_count"], 128)
+        self.assertEqual(items[0]["comment_count"], 15)
+        self.assertGreater(items[0]["engagement_score"], 0)
+
     def test_explicit_urgent_language_does_not_require_unavailable_engagement_data(self):
         result = tools.analyze_hotspots(
             "AI",
@@ -283,7 +356,7 @@ class ParseSearchResultsTests(unittest.TestCase):
             failed_sources=["sogou"],
         )
 
-        self.assertIn("网页搜索渠道：Bing, DuckDuckGo", report["content"])
+        self.assertIn("抓取来源：Bing, DuckDuckGo", report["content"])
         self.assertIn("暂不可用渠道：搜狗", report["content"])
 
 

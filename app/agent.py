@@ -7,12 +7,19 @@ from typing import Any, AsyncIterator, Callable, Awaitable
 from . import llm, store, tools
 from .logutil import get_logger, log_items
 from .notify import notify_hotspots
-from .tools import analyze_hotspots, compose_briefing, expand_query, merge_search_items, search_source, source_channel_labels
+from .tools import (
+    analyze_hotspots,
+    compose_briefing,
+    enrich_hotspot_engagement,
+    expand_query,
+    merge_search_items,
+    search_source,
+)
 
 Emit = Callable[[dict[str, Any]], Awaitable[None]]
 logger = get_logger()
 
-SOURCE_PLAN = ["bing", "duckduckgo", "sogou"]
+SOURCE_PLAN = ["bing", "sogou", "zhihu", "bilibili"]
 KNOWN_TOPICS = [
     "DeepSeek",
     "深度求索",
@@ -160,7 +167,7 @@ def build_followup_reply(text: str, keyword: str, items: list[dict[str, Any]]) -
     if any(word in text for word in ["第一条", "第1条", "详细"]):
         item = items[0]
         summary = item.get("summary") or item.get("title") or ""
-        source = "、".join(source_channel_labels(item)) or "媒体监测抓取"
+        source = item.get("publisher_label") or item.get("publisher") or "未知来源"
         return f"当前最靠前的一条是「{item.get('title', '')}」。采集渠道 {source}，相关性 {item.get('relevance', '-')}。{summary}"
     briefing = compose_briefing(keyword or "当前主题", items)
     titles = "；".join(f"{index}. {item.get('title', '')}" for index, item in enumerate(items[:3], start=1))
@@ -189,42 +196,50 @@ def build_search_reply(keyword: str, items: list[dict[str, Any]], notification: 
     return reply
 
 
-async def _summarize_hotspots(items: list[dict[str, Any]]) -> None:
+async def _summarize_hotspots(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     limit = 8
-    for item in items:
-        item["summary"] = "本轮未生成事件摘要，请查看原文。"
-
-    selected = items[:limit]
-    if len(items) > limit:
-        logger.info("[摘要] 本轮热点共 %s 条，仅为前 %s 条生成事件摘要", len(items), limit)
-
     pages = await asyncio.gather(
-        *(tools.fetch_article_text(str(item.get("url") or "")) for item in selected)
+        *(tools.fetch_article_text(str(item.get("url") or "")) for item in items)
     )
-    sources = []
-    for index, (item, (article_text, error)) in enumerate(zip(selected, pages)):
-        snippet = str(item.get("content") or "").strip()
+    kept: list[dict[str, Any]] = []
+    article_texts: list[str] = []
+    for item, (article_text, error) in zip(items, pages):
         title = str(item.get("title") or "").strip()
-        content = article_text or (snippet if snippet and snippet != title else "")
+        content = tools.usable_hotspot_text(item, article_text)
         if not content:
-            logger.info("[摘要] 无法读取原文内容，title=%s，原因=%s", title, error or "搜索结果没有摘要")
-            item["summary"] = "未获取到正文内容，暂时无法确认事件经过。"
+            logger.info("[摘要] 丢弃无法读取的热点，title=%s，原因=%s", title, error or "搜索结果没有摘要")
             continue
-        sources.append({"id": index, "title": title, "content": content})
+        item["summary"] = "本轮未生成事件摘要，请查看原文。"
+        kept.append(item)
+        article_texts.append(content)
 
+    dropped = len(items) - len(kept)
+    if dropped:
+        logger.info("[摘要] 已过滤 %s 条无法读取正文的热点", dropped)
+        items[:] = kept
+
+    selected = kept[:limit]
+    if len(kept) > limit:
+        logger.info("[摘要] 本轮热点共 %s 条，仅为前 %s 条生成事件摘要", len(kept), limit)
+
+    sources = [
+        {"id": index, "title": str(item.get("title") or "").strip(), "content": article_texts[index]}
+        for index, item in enumerate(selected)
+    ]
     if not sources:
-        return
+        return kept
     try:
         summaries = await llm.summarize_articles(sources)
     except llm.LlmError as exc:
         logger.info("[摘要] AI 事件摘要生成失败：%s", exc)
         for source in sources:
             selected[source["id"]]["summary"] = "AI 摘要生成失败，请查看原文。"
-        return
+        return kept
 
     for item_id, summary in summaries.items():
         if 0 <= item_id < len(selected):
             selected[item_id]["summary"] = summary
+    return kept
 
 
 class HotspotAgent:
@@ -323,7 +338,7 @@ class HotspotAgent:
             await emit({"type": "status", "text": "正在根据刚才的结果回复…"})
             current_keyword = (detail.get("session") or {}).get("keyword") or keyword
             hotspot_lines = "\n".join(
-                f"- {item.get('title', '')}｜{'、'.join(source_channel_labels(item))}｜{item.get('summary', '')}"
+                f"- {item.get('title', '')}｜{item.get('publisher_label') or item.get('publisher') or '未知来源'}｜{item.get('summary', '')}"
                 for item in previous_hotspots[:8]
             ) or "暂无检索结果"
             await self._finish_llm_reply(
@@ -377,6 +392,7 @@ class HotspotAgent:
 
         await emit({"type": "status", "text": "正在筛选有效热点…"})
         collected = merge_search_items(collected)
+        await enrich_hotspot_engagement(collected)
         analysis = analyze_hotspots(keyword, collected)
         await self._emit_step(
             session_id,
@@ -387,7 +403,7 @@ class HotspotAgent:
         )
 
         await emit({"type": "status", "text": "正在读取原文并生成事件摘要…"})
-        await _summarize_hotspots(analysis["items"])
+        analysis["items"] = await _summarize_hotspots(analysis["items"])
         log_items(f"[筛选] {keyword}", analysis["items"])
         store.clear_session_hotspots(session_id)
         store.save_hotspots(session_id, analysis["items"], topic=keyword)
@@ -411,7 +427,7 @@ class HotspotAgent:
 
         reply = build_search_reply(keyword, analysis["items"], notification)
         hotspot_lines = "\n".join(
-            f"- {item.get('title', '')}｜{'、'.join(source_channel_labels(item))}｜{item.get('importance', '')}｜{item.get('summary', '')}"
+            f"- {item.get('title', '')}｜{item.get('publisher_label') or item.get('publisher') or '未知来源'}｜{item.get('importance', '')}｜{item.get('summary', '')}"
             for item in analysis["items"][:8]
         ) or "本轮没有筛到可靠热点"
         await emit({"type": "status", "text": "正在整理检索结果…"})

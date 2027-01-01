@@ -6,7 +6,14 @@ from . import store
 from .agent import SOURCE_PLAN, _summarize_hotspots
 from .logutil import get_logger, log_items
 from .notify import notify_hotspots
-from .tools import analyze_hotspots, expand_query, generate_report, merge_search_items, search_source
+from .tools import (
+    analyze_hotspots,
+    enrich_hotspot_engagement,
+    expand_query,
+    generate_report,
+    merge_search_items,
+    search_source,
+)
 
 logger = get_logger()
 
@@ -42,7 +49,9 @@ async def crawl_keyword(keyword: str) -> dict[str, Any]:
         else:
             failed_sources.append(source)
             logger.info("[抓取] %s / %s 失败：%s", keyword, source, result.get("error") or "未知错误")
-    analysis = analyze_hotspots(keyword, _merge_items(collected))
+    merged = _merge_items(collected)
+    await enrich_hotspot_engagement(merged)
+    analysis = analyze_hotspots(keyword, merged)
     log_items(f"[抓取] {keyword} 筛选后", analysis["items"])
     return {
         "keyword": keyword,
@@ -81,7 +90,7 @@ async def run_user_crawl(user: dict[str, Any], trigger_type: str = "schedule") -
                 if not item.get("url") or item.get("url") not in seen_urls
             ]
             report_items = fresh_items or items
-            await _summarize_hotspots(report_items)
+            report_items = await _summarize_hotspots(report_items)
             report = generate_report(
                 keyword,
                 report_items,

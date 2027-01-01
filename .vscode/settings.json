@@ -1,0 +1,38 @@
+{
+  "json.schemaDownload.enable": true,
+  "json.schemas": [
+    {
+      "fileMatch": ["**/jsconfig.json", "**/tsconfig.json", "**/tsconfig.*.json"],
+      "schema": {
+        "allowComments": true,
+        "allowTrailingCommas": true,
+        "type": "object",
+        "properties": {
+          "compilerOptions": { "type": "object" },
+          "include": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "exclude": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "files": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "extends": {
+            "anyOf": [
+              { "type": "string" },
+              {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            ]
+          },
+          "references": { "type": "array" }
+        }
+      }
+    }
+  ]
+}

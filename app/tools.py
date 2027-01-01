@@ -3,11 +3,16 @@ from __future__ import annotations
 import asyncio
 import base64
 import ipaddress
+import os
 import re
+import time
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any, Iterator
-from urllib.parse import parse_qs, quote_plus, urlsplit
+from urllib.parse import parse_qs, quote_plus, urlsplit, urlunsplit
+
+import html as html_lib
+import xml.etree.ElementTree as ET
 
 import httpx
 
@@ -76,6 +81,20 @@ TRUSTED_PUBLISHER_DOMAINS = {
     "douyin.com",
 }
 SEARCH_SOURCE_LABELS = {"bing": "Bing", "duckduckgo": "DuckDuckGo", "sogou": "搜狗"}
+CRAWL_SOURCE_LABELS = {
+    "bing": "Bing",
+    "sogou": "搜狗",
+    "zhihu": "知乎",
+    "bilibili": "哔哩哔哩",
+}
+BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.7",
+}
 DIRECT_CHANNEL_DOMAINS = {
     "x.com": "x",
     "twitter.com": "x",
@@ -92,6 +111,7 @@ DIRECT_CHANNEL_DOMAINS = {
 }
 CHANNEL_LABELS = {
     **SEARCH_SOURCE_LABELS,
+    **CRAWL_SOURCE_LABELS,
     "media": "媒体监测抓取",
     "x": "X / Twitter",
     "bilibili": "哔哩哔哩",
@@ -104,6 +124,40 @@ CHANNEL_LABELS = {
     "hackernews": "Hacker News",
     "custom_url": "指定网址",
 }
+SOURCE_KIND_LABELS = {"official": "官网", "platform": "平台"}
+OFFICIAL_PUBLISHER_DOMAINS = {
+    "openai.com": "OpenAI",
+    "anthropic.com": "Anthropic",
+    "deepseek.com": "DeepSeek",
+    "google.com": "Google",
+    "microsoft.com": "Microsoft",
+    "nvidia.com": "NVIDIA",
+    "meta.com": "Meta",
+    "fb.com": "Meta",
+    "huggingface.co": "Hugging Face",
+    "apple.com": "Apple",
+    "fly.io": "Fly.io",
+    "arxiv.org": "arXiv",
+}
+MEDIA_PUBLISHER_DOMAINS = {
+    "reuters.com": "路透社",
+    "apnews.com": "美联社",
+    "bbc.com": "BBC",
+    "bbc.co.uk": "BBC",
+    "theverge.com": "The Verge",
+    "techcrunch.com": "TechCrunch",
+    "wired.com": "Wired",
+    "arstechnica.com": "Ars Technica",
+    "404media.co": "404 Media",
+    "bloomberg.com": "彭博",
+    "cnbc.com": "CNBC",
+    "nytimes.com": "纽约时报",
+    "ft.com": "金融时报",
+    "theguardian.com": "卫报",
+    "semianalysis.com": "SemiAnalysis",
+    "stackexchange.com": "Stack Exchange",
+}
+SEARCH_CHANNEL_CODES = set(SEARCH_SOURCE_LABELS)
 _rate_limiter_locks: dict[str, asyncio.Lock] = {}
 _last_search_request: dict[str, float] = {}
 
@@ -315,25 +369,58 @@ def _publisher(url: str, provider: str) -> str | None:
     return hostname.removeprefix("www.")[:32]
 
 
+def _hostname_matches_domain(hostname: str, domain: str) -> bool:
+    return hostname == domain or hostname.endswith("." + domain)
+
+
+def _publisher_hostname_from_item(item: dict[str, Any]) -> str:
+    url = str(item.get("url") or "")
+    if url:
+        return _publisher(url, "bing") or ""
+    publisher = str(item.get("publisher") or "").strip().lower()
+    if publisher and _publisher(f"https://{publisher}/", "bing"):
+        return publisher[:64]
+    legacy_source = str(item.get("source") or "").strip().lower()
+    if (
+        legacy_source
+        and "," not in legacy_source
+        and legacy_source not in CHANNEL_LABELS
+        and _publisher(f"https://{legacy_source}/", "bing")
+    ):
+        return legacy_source[:64]
+    return ""
+
+
+def _legacy_discovered_by_codes(item: dict[str, Any]) -> list[str]:
+    raw = str(item.get("source") or "").strip().lower()
+    if not raw:
+        return []
+    return [code for code in raw.split(",") if code in CHANNEL_LABELS]
+
+
+def discovered_by_codes(item: dict[str, Any]) -> list[str]:
+    providers = item.get("discovered_by")
+    if providers:
+        if isinstance(providers, str):
+            providers = [part.strip() for part in providers.split(",") if part.strip()]
+        return [code for code in providers if code in CHANNEL_LABELS]
+    if item.get("search_provider") in SEARCH_SOURCE_LABELS:
+        return [str(item.get("search_provider"))]
+    return _legacy_discovered_by_codes(item)
+
+
 def source_channel_codes(item: dict[str, Any]) -> list[str]:
     url = str(item.get("url") or "")
-    hostname = _publisher(url, "bing") if url else ""
+    hostname = _publisher_hostname_from_item(item)
     if url and not hostname:
         return []
 
-    providers = item.get("discovered_by") or ([item.get("search_provider")] if item.get("search_provider") else [])
-    if isinstance(providers, str):
-        providers = providers.split(",")
-    codes = list(dict.fromkeys(provider for provider in providers if provider in SEARCH_SOURCE_LABELS))
-    if not codes:
-        source = str(item.get("source") or "").strip().lower()
-        codes = [code for code in source.split(",") if code in CHANNEL_LABELS]
-
+    codes = list(dict.fromkeys(discovered_by_codes(item)))
     direct_channel = next(
         (
             channel
             for domain, channel in DIRECT_CHANNEL_DOMAINS.items()
-            if hostname and (hostname == domain or hostname.endswith("." + domain))
+            if hostname and _hostname_matches_domain(hostname, domain)
         ),
         "",
     )
@@ -342,6 +429,264 @@ def source_channel_codes(item: dict[str, Any]) -> list[str]:
     if not codes:
         codes.append(direct_channel or "media")
     return codes
+
+
+def _publisher_display_name(hostname: str, platform: str = "") -> str:
+    if platform and platform in CHANNEL_LABELS:
+        return CHANNEL_LABELS[platform]
+    for mapping in (OFFICIAL_PUBLISHER_DOMAINS, MEDIA_PUBLISHER_DOMAINS):
+        for domain, label in sorted(mapping.items(), key=lambda pair: len(pair[0]), reverse=True):
+            if _hostname_matches_domain(hostname, domain):
+                return label
+    return hostname
+
+
+def classify_publisher(hostname: str) -> tuple[str, str, str]:
+    host = (hostname or "").lower().strip()
+    if not host:
+        return "media", "", ""
+    platform = next(
+        (
+            channel
+            for domain, channel in sorted(DIRECT_CHANNEL_DOMAINS.items(), key=lambda pair: len(pair[0]), reverse=True)
+            if _hostname_matches_domain(host, domain)
+        ),
+        "",
+    )
+    if platform:
+        return "platform", _publisher_display_name(host, platform), platform
+    for domain, label in sorted(OFFICIAL_PUBLISHER_DOMAINS.items(), key=lambda pair: len(pair[0]), reverse=True):
+        if _hostname_matches_domain(host, domain):
+            return "official", label, ""
+    for domain, label in sorted(MEDIA_PUBLISHER_DOMAINS.items(), key=lambda pair: len(pair[0]), reverse=True):
+        if _hostname_matches_domain(host, domain):
+            return "official", label, ""
+    return "official", host, ""
+
+
+def _parse_metric_token(raw: str) -> int:
+    token = (raw or "").replace(",", "").strip()
+    if not token:
+        return 0
+    multiplier = 1.0
+    if token.endswith("亿"):
+        multiplier = 100_000_000
+        token = token[:-1]
+    elif token.endswith("万"):
+        multiplier = 10_000
+        token = token[:-1]
+    elif token.endswith("w") or token.endswith("W"):
+        multiplier = 10_000
+        token = token[:-1]
+    try:
+        return max(0, int(float(token) * multiplier))
+    except ValueError:
+        return 0
+
+
+def parse_engagement_metrics(*chunks: str) -> dict[str, int]:
+    text = " ".join(part for part in chunks if part)
+    metrics = {"view_count": 0, "like_count": 0, "favorite_count": 0, "comment_count": 0}
+    patterns = [
+        ("view_count", re.compile(r"(?:播放|浏览|阅读量|观看量|播放量)[:：\s]*([\d.,]+(?:\.\d+)?[万亿wW]?)", re.I)),
+        ("view_count", re.compile(r"([\d.,]+(?:\.\d+)?[万亿wW]?)\s*(?:次播放|播放|浏览|观看|阅读)", re.I)),
+        ("like_count", re.compile(r"(?:点赞|喜欢|赞同|赞)[:：\s]*([\d.,]+(?:\.\d+)?[万亿wW]?)", re.I)),
+        ("like_count", re.compile(r"([\d.,]+(?:\.\d+)?[万亿wW]?)\s*(?:点赞|喜欢|赞同|个赞)", re.I)),
+        ("favorite_count", re.compile(r"(?:收藏|喜欢收藏)[:：\s]*([\d.,]+(?:\.\d+)?[万亿wW]?)", re.I)),
+        ("favorite_count", re.compile(r"([\d.,]+(?:\.\d+)?[万亿wW]?)\s*(?:收藏)", re.I)),
+        ("comment_count", re.compile(r"(?:评论|回复)[:：\s]*([\d.,]+(?:\.\d+)?[万亿wW]?)", re.I)),
+        ("comment_count", re.compile(r"([\d.,]+(?:\.\d+)?[万亿wW]?)\s*(?:条评论|评论|回复)", re.I)),
+    ]
+    for key, pattern in patterns:
+        match = pattern.search(text)
+        if match:
+            metrics[key] = max(metrics[key], _parse_metric_token(match.group(1)))
+    return metrics
+
+
+def compute_engagement_score(metrics: dict[str, int], source_kind: str = "") -> int:
+    if source_kind and source_kind != "platform":
+        return 0
+    views = int(metrics.get("view_count") or 0)
+    likes = int(metrics.get("like_count") or 0)
+    favorites = int(metrics.get("favorite_count") or 0)
+    comments = int(metrics.get("comment_count") or 0)
+    if views or likes or favorites or comments:
+        return round(views * 0.2 + likes + favorites * 1.5 + comments * 2)
+    return 0
+
+
+def enrich_publisher_fields(item: dict[str, Any]) -> dict[str, Any]:
+    hostname = _publisher_hostname_from_item(item)
+    if hostname and not item.get("publisher"):
+        item["publisher"] = hostname
+    kind, label, platform = classify_publisher(hostname)
+    stored_kind = str(item.get("source_kind") or "")
+    if stored_kind == "media":
+        stored_kind = "official"
+    item["source_kind"] = stored_kind or kind
+    item["publisher_label"] = item.get("publisher_label") or label
+    item["platform"] = item.get("platform") or platform
+    metrics = parse_engagement_metrics(item.get("title", ""), item.get("content", ""), item.get("summary", ""))
+    for key in ("view_count", "like_count", "favorite_count", "comment_count"):
+        current = int(item.get(key) or 0)
+        parsed = int(metrics.get(key) or 0)
+        item[key] = max(current, parsed)
+    item["engagement_score"] = max(
+        int(item.get("engagement_score") or 0),
+        compute_engagement_score(
+            {
+                "view_count": item.get("view_count", 0),
+                "like_count": item.get("like_count", 0),
+                "favorite_count": item.get("favorite_count", 0),
+                "comment_count": item.get("comment_count", 0),
+            },
+            str(item.get("source_kind") or ""),
+        ),
+    )
+    if not item.get("discovered_by"):
+        legacy_codes = _legacy_discovered_by_codes(item)
+        search_code = item.get("search_provider")
+        if search_code in SEARCH_SOURCE_LABELS:
+            legacy_codes = list(dict.fromkeys([*legacy_codes, str(search_code)]))
+        if legacy_codes:
+            item["discovered_by"] = legacy_codes
+    return item
+
+
+def normalize_hotspot_record(row: dict[str, Any]) -> dict[str, Any]:
+    item = dict(row)
+    enrich_publisher_fields(item)
+    return item
+
+
+def _hn_item_id(url: str) -> str | None:
+    parsed = urlsplit(url)
+    hostname = (parsed.hostname or "").lower()
+    if not hostname.endswith("ycombinator.com"):
+        return None
+    if parsed.path.rstrip("/") != "/item":
+        return None
+    item_id = (parse_qs(parsed.query).get("id") or [None])[0]
+    return str(item_id) if item_id else None
+
+
+def _apply_metrics(item: dict[str, Any], metrics: dict[str, int]) -> None:
+    for key in ("view_count", "like_count", "favorite_count", "comment_count"):
+        item[key] = max(int(item.get(key) or 0), int(metrics.get(key) or 0))
+    item["engagement_score"] = max(
+        int(item.get("engagement_score") or 0),
+        compute_engagement_score(
+            {
+                "view_count": item.get("view_count", 0),
+                "like_count": item.get("like_count", 0),
+                "favorite_count": item.get("favorite_count", 0),
+                "comment_count": item.get("comment_count", 0),
+            },
+            str(item.get("source_kind") or "platform"),
+        ),
+    )
+
+
+def _bilibili_bvid(url: str) -> str | None:
+    match = re.search(r"(BV[0-9A-Za-z]{10})", url or "")
+    return match.group(1) if match else None
+
+
+def _parse_zhihu_metrics(html: str) -> dict[str, int]:
+    metrics = {"view_count": 0, "like_count": 0, "favorite_count": 0, "comment_count": 0}
+    patterns = {
+        "like_count": [r'"voteupCount"\s*:\s*(\d+)', r'"voteup_count"\s*:\s*(\d+)'],
+        "comment_count": [r'"commentCount"\s*:\s*(\d+)', r'"comment_count"\s*:\s*(\d+)'],
+        "favorite_count": [r'"favlistsCount"\s*:\s*(\d+)', r'"favoriteCount"\s*:\s*(\d+)'],
+        "view_count": [r'"visitCount"\s*:\s*(\d+)', r'"readCount"\s*:\s*(\d+)', r'"pv"\s*:\s*(\d+)'],
+    }
+    for key, regexes in patterns.items():
+        for pattern in regexes:
+            match = re.search(pattern, html)
+            if match:
+                metrics[key] = max(metrics[key], int(match.group(1)))
+    parsed = parse_engagement_metrics(html)
+    for key, value in parsed.items():
+        metrics[key] = max(metrics.get(key, 0), int(value or 0))
+    return metrics
+
+
+async def enrich_hotspot_engagement(items: list[dict[str, Any]]) -> None:
+    hn_targets: list[tuple[int, str]] = []
+    bili_targets: list[tuple[int, str]] = []
+    zhihu_targets: list[int] = []
+    for index, item in enumerate(items):
+        enrich_publisher_fields(item)
+        if item.get("source_kind") != "platform":
+            continue
+        url = str(item.get("url") or "")
+        hn_id = _hn_item_id(url)
+        if hn_id:
+            hn_targets.append((index, hn_id))
+            continue
+        bvid = _bilibili_bvid(url)
+        if bvid and int(item.get("engagement_score") or 0) <= 0:
+            bili_targets.append((index, bvid))
+            continue
+        hostname = _publisher_hostname_from_item(item)
+        if hostname.endswith("zhihu.com") and int(item.get("engagement_score") or 0) <= 0:
+            zhihu_targets.append(index)
+
+    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=BROWSER_HEADERS) as client:
+        for index, hn_id in hn_targets:
+            try:
+                response = await client.get(f"https://hacker-news.firebaseio.com/v0/item/{hn_id}.json")
+                response.raise_for_status()
+                payload = response.json() or {}
+            except Exception:
+                continue
+            _apply_metrics(
+                items[index],
+                {
+                    "like_count": int(payload.get("score") or 0),
+                    "comment_count": int(payload.get("descendants") or 0),
+                },
+            )
+        if bili_targets:
+            try:
+                await client.get("https://www.bilibili.com/")
+            except Exception:
+                pass
+        for index, bvid in bili_targets:
+            try:
+                await _wait_for_search_slot("api.bilibili.com")
+                response = await client.get(f"https://api.bilibili.com/x/web-interface/view?bvid={bvid}")
+                response.raise_for_status()
+                payload = response.json() or {}
+                stat = ((payload.get("data") or {}).get("stat") or {})
+            except Exception:
+                continue
+            _apply_metrics(
+                items[index],
+                {
+                    "view_count": int(stat.get("view") or 0),
+                    "like_count": int(stat.get("like") or 0),
+                    "favorite_count": int(stat.get("favorite") or 0),
+                    "comment_count": int(stat.get("reply") or 0),
+                },
+            )
+        for index in zhihu_targets:
+            item = items[index]
+            filled = await _enrich_zhihu_item_metrics(item)
+            if filled:
+                continue
+            url = str(item.get("url") or "")
+            if not url:
+                continue
+            try:
+                await _wait_for_search_slot("www.zhihu.com")
+                response = await client.get(url)
+                if response.status_code != 200:
+                    continue
+                _apply_metrics(item, _parse_zhihu_metrics(response.text[:1_000_000]))
+            except Exception:
+                continue
 
 
 def source_channel_labels(item: dict[str, Any]) -> list[str]:
@@ -408,17 +753,27 @@ async def _fetch_search_page(provider: str, query: str) -> str:
         return response.text[:2_000_000]
 
 
+def usable_hotspot_text(item: dict[str, Any], article_text: str = "") -> str:
+    title = str(item.get("title") or "").strip()
+    snippet = str(item.get("content") or "").strip()
+    if article_text.strip():
+        return article_text.strip()
+    if snippet and snippet not in {"-", "—", "无", "暂无"} and snippet != title:
+        return snippet
+    return ""
+
+
 async def fetch_article_text(url: str) -> tuple[str, str | None]:
     if not _publisher(url, "bing"):
         return "", "原文地址不在可信发布方范围内"
 
     headers = {
-        "User-Agent": "HotspotMonitor/1.0 (+article text reader)",
+        **BROWSER_HEADERS,
         "Accept": "text/html,application/xhtml+xml",
-        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.7",
+        "Referer": "https://www.bilibili.com/" if "bilibili.com" in url else "https://www.bing.com/",
     }
     try:
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False, headers=headers) as client:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True, headers=headers) as client:
             async with client.stream("GET", url) as response:
                 if response.status_code != 200:
                     return "", f"原文网页返回 HTTP {response.status_code}"
@@ -440,7 +795,307 @@ async def fetch_article_text(url: str) -> tuple[str, str | None]:
     return text, None
 
 
+def _as_int(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return max(0, value)
+    if isinstance(value, float):
+        return max(0, int(value))
+    return _parse_metric_token(str(value or ""))
+
+
+def _clean_result_text(value: str) -> str:
+    text = html_lib.unescape(re.sub(r"<[^>]+>", "", value or ""))
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _first_query(queries: list[str]) -> str:
+    return next((item.strip() for item in queries if item.strip()), "AI")
+
+
+def _platform_item(
+    *,
+    title: str,
+    content: str,
+    url: str,
+    source: str,
+    rank: int,
+    metrics: dict[str, int] | None = None,
+) -> dict[str, Any] | None:
+    publisher = _publisher(url, "bing")
+    if not title or not publisher or not url:
+        return None
+    item = {
+        "title": title,
+        "content": content,
+        "url": url,
+        "source": publisher,
+        "publishedAt": "",
+        "engagement": 0,
+        "tags": [],
+        "search_provider": source,
+        "discovered_by": [source],
+        "source_rank": rank,
+        "live": True,
+        "view_count": 0,
+        "like_count": 0,
+        "favorite_count": 0,
+        "comment_count": 0,
+        "engagement_score": 0,
+    }
+    if metrics:
+        _apply_metrics(item, metrics)
+    return item
+
+
+async def _search_bilibili(queries: list[str]) -> dict[str, Any]:
+    query = _first_query(queries)
+    try:
+        await _wait_for_search_slot("api.bilibili.com")
+        async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, headers={**BROWSER_HEADERS, "Referer": "https://search.bilibili.com/"}) as client:
+            await client.get("https://www.bilibili.com/")
+            response = await client.get(
+                "https://api.bilibili.com/x/web-interface/search/all/v2",
+                params={"keyword": query},
+            )
+            response.raise_for_status()
+            payload = response.json() or {}
+    except (httpx.HTTPError, OSError, ValueError) as exc:
+        return {"ok": False, "source": "bilibili", "count": 0, "items": [], "error": f"哔哩哔哩搜索失败：{exc}"}
+    groups = ((payload.get("data") or {}).get("result") or [])
+    videos = next((group.get("data") or [] for group in groups if group.get("result_type") == "video"), [])
+    items = []
+    for rank, video in enumerate(videos[:10], start=1):
+        bvid = str(video.get("bvid") or "")
+        url = f"https://www.bilibili.com/video/{bvid}" if bvid else str(video.get("arcurl") or "").replace("http://", "https://")
+        item = _platform_item(
+            title=_clean_result_text(str(video.get("title") or "")),
+            content=_clean_result_text(str(video.get("description") or video.get("desc") or "")),
+            url=url,
+            source="bilibili",
+            rank=rank,
+            metrics={
+                "view_count": _as_int(video.get("play")),
+                "like_count": _as_int(video.get("like")),
+                "favorite_count": _as_int(video.get("favorites")),
+                "comment_count": _as_int(video.get("review")),
+            },
+        )
+        if item:
+            items.append(item)
+    return {"ok": True, "source": "bilibili", "count": len(items), "items": items, "live": True}
+
+
+def _zhihu_item_matches(item: dict[str, Any], query: str) -> bool:
+    blob = f"{item.get('title', '')} {item.get('content', '')}".lower()
+    needle = query.strip().lower()
+    if not needle:
+        return True
+    if needle in blob:
+        return True
+    return any(part and part in blob for part in needle.split())
+
+
+async def _search_zhihu_via_bing(query: str) -> list[dict[str, Any]]:
+    await _wait_for_search_slot("www.bing.com")
+    url = f"https://www.bing.com/search?q={quote_plus('site:zhihu.com ' + query)}&format=rss"
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, headers=BROWSER_HEADERS) as client:
+        response = await client.get(url)
+        response.raise_for_status()
+        root = ET.fromstring(response.text)
+    items = []
+    for rank, node in enumerate(root.findall("./channel/item"), start=1):
+        link = (node.findtext("link") or "").strip()
+        hostname = (urlsplit(link).hostname or "").lower()
+        if not hostname.endswith("zhihu.com"):
+            continue
+        item = _platform_item(
+            title=_clean_result_text(node.findtext("title") or ""),
+            content=_clean_result_text(node.findtext("description") or ""),
+            url=link,
+            source="zhihu",
+            rank=rank,
+        )
+        if item and _zhihu_item_matches(item, query):
+            items.append(item)
+        if len(items) >= 10:
+            break
+    return items
+
+
+def _load_local_env() -> None:
+    from .db import load_env_file
+
+    load_env_file()
+
+
+def _zhihu_access_secret() -> str:
+    _load_local_env()
+    return os.getenv("ZHIHU_ACCESS_SECRET", "").strip()
+
+
+def _canonical_content_url(url: str) -> str:
+    parsed = urlsplit(str(url or "").strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return str(url or "").strip()
+    path = parsed.path or "/"
+    if path != "/" and path.endswith("/"):
+        path = path.rstrip("/")
+    return urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
+
+
+def _zhihu_openapi_headers() -> dict[str, str] | None:
+    secret = _zhihu_access_secret()
+    if not secret:
+        return None
+    return {
+        "Authorization": f"Bearer {secret}",
+        "X-Request-Timestamp": str(int(time.time())),
+        "Content-Type": "application/json",
+    }
+
+
+def _zhihu_openapi_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    rows = ((payload.get("Data") or {}).get("Items") or []) if isinstance(payload, dict) else []
+    items: list[dict[str, Any]] = []
+    for rank, row in enumerate(rows, start=1):
+        if not isinstance(row, dict):
+            continue
+        item = _platform_item(
+            title=_clean_result_text(str(row.get("Title") or "")),
+            content=_clean_result_text(str(row.get("ContentText") or "")),
+            url=_canonical_content_url(str(row.get("Url") or "")),
+            source="zhihu",
+            rank=rank,
+            metrics={
+                "like_count": _as_int(row.get("VoteUpCount")),
+                "comment_count": _as_int(row.get("CommentCount")),
+            },
+        )
+        if item:
+            items.append(item)
+    return items
+
+
+async def _search_zhihu_openapi(query: str) -> list[dict[str, Any]]:
+    headers = _zhihu_openapi_headers()
+    if not headers:
+        return []
+    await _wait_for_search_slot("developer.zhihu.com")
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, headers=headers) as client:
+        response = await client.get(
+            "https://developer.zhihu.com/api/v1/content/zhihu_search",
+            params={"Query": query, "Count": 10},
+        )
+        response.raise_for_status()
+        payload = response.json() or {}
+    if int(payload.get("Code") or 0) != 0:
+        raise ValueError(payload.get("Message") or f"知乎开放平台返回 Code {payload.get('Code')}")
+    return _zhihu_openapi_items(payload)
+
+
+async def _enrich_zhihu_item_metrics(item: dict[str, Any]) -> bool:
+    title = str(item.get("title") or "").strip()
+    url = _canonical_content_url(str(item.get("url") or ""))
+    if not title:
+        return False
+    try:
+        rows = await _search_zhihu_openapi(title)
+    except (httpx.HTTPError, OSError, ValueError):
+        return False
+    matched = next(
+        (
+            row
+            for row in rows
+            if _canonical_content_url(str(row.get("url") or "")) == url
+            or str(row.get("title") or "").strip() == title
+        ),
+        rows[0] if len(rows) == 1 else None,
+    )
+    if not matched:
+        return False
+    _apply_metrics(
+        item,
+        {
+            "like_count": int(matched.get("like_count") or 0),
+            "comment_count": int(matched.get("comment_count") or 0),
+        },
+    )
+    if not str(item.get("content") or "").strip() and matched.get("content"):
+        item["content"] = matched["content"]
+    return int(item.get("engagement_score") or 0) > 0
+
+
+async def _search_zhihu(queries: list[str]) -> dict[str, Any]:
+    query = _first_query(queries)
+    items: list[dict[str, Any]] = []
+    try:
+        items = await _search_zhihu_openapi(query)
+    except (httpx.HTTPError, OSError, ValueError):
+        items = []
+    if not items:
+        try:
+            await _wait_for_search_slot("www.zhihu.com")
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=True, headers=BROWSER_HEADERS) as client:
+                await client.get("https://www.zhihu.com/")
+                response = await client.get("https://www.zhihu.com/api/v4/search_v3", params={"t": "general", "q": query, "correction": 1, "offset": 0, "limit": 10})
+                if response.status_code == 200:
+                    payload = response.json() or {}
+                    for rank, row in enumerate(payload.get("data") or [], start=1):
+                        obj = row.get("object") or row
+                        url = str(obj.get("url") or "")
+                        if obj.get("type") == "answer":
+                            question = obj.get("question") or {}
+                            url = f"https://www.zhihu.com/question/{question.get('id')}/answer/{obj.get('id')}"
+                        elif obj.get("type") == "article":
+                            url = f"https://zhuanlan.zhihu.com/p/{obj.get('id')}"
+                        item = _platform_item(
+                            title=_clean_result_text(str(obj.get("title") or (obj.get("question") or {}).get("title") or "")),
+                            content=_clean_result_text(str(obj.get("excerpt") or obj.get("description") or "")),
+                            url=_canonical_content_url(url),
+                            source="zhihu",
+                            rank=rank,
+                            metrics={
+                                "like_count": int(obj.get("voteup_count") or obj.get("voteupCount") or 0),
+                                "comment_count": int(obj.get("comment_count") or obj.get("commentCount") or 0),
+                                "favorite_count": int(obj.get("favlists_count") or obj.get("favlistsCount") or 0),
+                                "view_count": int(obj.get("visit_count") or obj.get("visitCount") or 0),
+                            },
+                        )
+                        if item:
+                            items.append(item)
+        except Exception:
+            items = []
+    if not items:
+        try:
+            items = await _search_zhihu_via_bing(query)
+        except (httpx.HTTPError, OSError, ET.ParseError, ValueError):
+            items = []
+    if not items:
+        try:
+            html = await _fetch_search_page("bing", f"{query} 知乎")
+            for rank, item in enumerate(parse_search_results("bing", html, [query]), start=1):
+                hostname = (urlsplit(str(item.get("url") or "")).hostname or "").lower()
+                if hostname.endswith("zhihu.com") and _zhihu_item_matches(item, query):
+                    item["search_provider"] = "zhihu"
+                    item["discovered_by"] = ["zhihu"]
+                    item["source_rank"] = rank
+                    items.append(item)
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            return {"ok": False, "source": "zhihu", "count": 0, "items": [], "error": f"知乎搜索失败：{exc}"}
+    return {"ok": True, "source": "zhihu", "count": len(items), "items": items, "live": True}
+
+
 async def search_source(source: str, queries: list[str], fail: bool = False) -> dict[str, Any]:
+    if source == "bilibili":
+        if fail:
+            return {"ok": False, "source": source, "count": 0, "items": [], "error": f"{source} 源暂时超时"}
+        return await _search_bilibili(queries)
+    if source == "zhihu":
+        if fail:
+            return {"ok": False, "source": source, "count": 0, "items": [], "error": f"{source} 源暂时超时"}
+        return await _search_zhihu(queries)
     if source not in SEARCH_PROVIDERS:
         return {"ok": False, "source": source, "count": 0, "items": [], "error": f"不支持的网页搜索来源：{source}"}
     if fail:
@@ -469,7 +1124,7 @@ def merge_search_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         item_ranks = {
             str(provider): int(rank)
             for provider, rank in (item.get("source_ranks") or {}).items()
-            if str(provider) in SEARCH_PROVIDERS
+            if (str(provider) in CRAWL_SOURCE_LABELS or str(provider) in SEARCH_PROVIDERS)
             and isinstance(rank, int)
             and not isinstance(rank, bool)
             and rank > 0
@@ -477,7 +1132,7 @@ def merge_search_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         provider = item.get("search_provider")
         source_rank = item.get("source_rank")
         if (
-            provider in SEARCH_PROVIDERS
+            (provider in SEARCH_PROVIDERS or provider in CRAWL_SOURCE_LABELS)
             and isinstance(source_rank, int)
             and not isinstance(source_rank, bool)
             and source_rank > 0
@@ -497,14 +1152,18 @@ def merge_search_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             ranks[source] = min(ranks.get(source, rank), rank)
         if len(item.get("content") or "") > len(current.get("content") or ""):
             current.update(item)
+        for metric in ("view_count", "like_count", "favorite_count", "comment_count", "engagement_score"):
+            current[metric] = max(int(current.get(metric) or 0), int(item.get(metric) or 0))
         current["discovered_by"] = providers
         current["source_ranks"] = ranks
+        enrich_publisher_fields(current)
     return list(merged.values())
 
 
 def analyze_hotspots(keyword: str, items: list[dict[str, Any]]) -> dict[str, Any]:
     analyzed = []
     for item in items:
+        enrich_publisher_fields(item)
         title = item.get("title", "")
         content = item.get("content", "")
         blob = f"{title} {content}".lower()
@@ -515,8 +1174,11 @@ def analyze_hotspots(keyword: str, items: list[dict[str, Any]]) -> dict[str, Any
             relevance += 30
         if keyword.lower() in title.lower():
             relevance += 20
-        if item.get("engagement", 0) > 3000:
+        engagement_score = int(item.get("engagement_score") or item.get("engagement") or 0)
+        if engagement_score >= 3000:
             relevance += 8
+        elif engagement_score >= 500:
+            relevance += 4
         if item.get("live"):
             relevance += 5
 
@@ -525,7 +1187,9 @@ def analyze_hotspots(keyword: str, items: list[dict[str, Any]]) -> dict[str, Any
         )
         if isinstance(providers, str):
             providers = providers.split(",")
-        provider_count = len({provider for provider in providers if provider in SEARCH_PROVIDERS})
+        provider_count = len(
+            {provider for provider in providers if provider in SEARCH_PROVIDERS or provider in CRAWL_SOURCE_LABELS}
+        )
         corroboration_bonus = min(8, max(0, provider_count - 1) * 4)
 
         source_ranks = item.get("source_ranks")
@@ -534,7 +1198,7 @@ def analyze_hotspots(keyword: str, items: list[dict[str, Any]]) -> dict[str, Any
         source_rank = item.get("source_rank")
         provider = item.get("search_provider")
         if (
-            provider in SEARCH_PROVIDERS
+            (provider in SEARCH_PROVIDERS or provider in CRAWL_SOURCE_LABELS)
             and isinstance(source_rank, int)
             and not isinstance(source_rank, bool)
             and source_rank > 0
@@ -543,7 +1207,7 @@ def analyze_hotspots(keyword: str, items: list[dict[str, Any]]) -> dict[str, Any
         valid_ranks = [
             rank
             for source, rank in source_ranks.items()
-            if source in SEARCH_PROVIDERS
+            if (source in SEARCH_PROVIDERS or source in CRAWL_SOURCE_LABELS)
             and isinstance(rank, int)
             and not isinstance(rank, bool)
             and 1 <= rank <= 10
@@ -559,13 +1223,13 @@ def analyze_hotspots(keyword: str, items: list[dict[str, Any]]) -> dict[str, Any
         is_real = not spam
         if not is_real:
             importance = "low"
-        elif keyword_relevance >= 80 and any(
+        elif relevance >= 70 and any(
             marker in title for marker in ("紧急", "重大事故", "数据泄露", "服务中断")
         ):
             importance = "urgent"
-        elif keyword_relevance >= 65:
+        elif relevance >= 85 or (engagement_score >= 3000 and relevance >= 78):
             importance = "high"
-        elif keyword_relevance >= 45:
+        elif relevance >= 68:
             importance = "medium"
         else:
             importance = "low"
@@ -612,7 +1276,7 @@ def generate_report(
     lines = [
         f"# 热点监测简报 — {keyword}",
         "",
-        f"- 网页搜索渠道：{', '.join(SEARCH_SOURCE_LABELS.get(source, source) for source in sources) if sources else '无'}",
+        f"- 抓取来源：{', '.join(CRAWL_SOURCE_LABELS.get(source, SEARCH_SOURCE_LABELS.get(source, source)) for source in sources) if sources else '无'}",
         f"- 有效热点：{len(items)} 条",
         f"- 是否触发补搜：{'是' if retried else '否'}",
         "",
@@ -620,7 +1284,7 @@ def generate_report(
     if failed_sources:
         lines.insert(
             4,
-            f"- 暂不可用渠道：{', '.join(SEARCH_SOURCE_LABELS.get(source, source) for source in failed_sources)}",
+            f"- 暂不可用渠道：{', '.join(CRAWL_SOURCE_LABELS.get(source, SEARCH_SOURCE_LABELS.get(source, source)) for source in failed_sources)}",
         )
     labels = [("urgent", "紧急"), ("high", "重要"), ("medium", "一般"), ("low", "低优先级")]
     for key, label in labels:
@@ -630,8 +1294,14 @@ def generate_report(
         for item in groups[key]:
             lines.append(f"- {item['title']}")
             lines.append(f"  - 摘要：{item.get('summary', '')}")
-            labels = "、".join(source_channel_labels(item)) or "媒体监测抓取"
-            lines.append(f"  - 采集渠道：{labels} ｜ 相关性：{item.get('relevance')} ｜ 链接：{item.get('url')}")
+            kind = SOURCE_KIND_LABELS.get(str(item.get("source_kind") or ""), "官网")
+            publisher = item.get("publisher_label") or item.get("publisher") or "未知来源"
+            engagement = ""
+            if int(item.get("engagement_score") or 0) > 0:
+                engagement = f" ｜ 热度 {item.get('engagement_score')}"
+            lines.append(
+                f"  - 来源：{kind} · {publisher} ｜ 相关性：{item.get('relevance')}{engagement} ｜ 链接：{item.get('url')}"
+            )
         lines.append("")
     if not items:
         lines.append("本轮未发现足够可靠的相关热点，建议扩大关键词或稍后重试。")
@@ -656,16 +1326,13 @@ def compose_briefing(topic: str, items: list[dict[str, Any]], days: int | None =
         }
     urgent = [item for item in items if item.get("importance") == "urgent"]
     high = [item for item in items if item.get("importance") == "high"]
-    sources = []
-    for item in items:
-        for source in source_channel_labels(item):
-            if source not in sources:
-                sources.append(source)
+    official_count = sum(1 for item in items if item.get("source_kind") != "platform")
+    platform_count = sum(1 for item in items if item.get("source_kind") == "platform")
     top = items[0].get("title") or topic
     summary = (
         f"围绕「{topic}」，{scope}共整理 {len(items)} 条有效热点，"
-        f"采集渠道覆盖 {('、'.join(sources) if sources else '多个渠道')}。"
-        f"其中紧急 {len(urgent)} 条、重要 {len(high)} 条。"
+        f"其中官网 {official_count} 条、平台 {platform_count} 条。"
+        f"紧急 {len(urgent)} 条、重要 {len(high)} 条。"
         f"当前最值得先看的是「{top}」。"
     )
     if urgent:

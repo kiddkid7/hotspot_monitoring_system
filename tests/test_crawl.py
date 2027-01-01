@@ -4,6 +4,11 @@ from unittest.mock import AsyncMock, patch
 from app import crawl
 
 
+async def _mark_summary(items):
+    items[0]["summary"] = "OpenAI 表示研究将推动通用人工智能发展。"
+    return items
+
+
 class RunUserCrawlTests(unittest.IsolatedAsyncioTestCase):
     async def test_summarizes_scheduled_hotspots_before_saving(self):
         item = {
@@ -35,11 +40,7 @@ class RunUserCrawlTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch(
                 "app.crawl._summarize_hotspots",
-                new=AsyncMock(
-                    side_effect=lambda items: items[0].update(
-                        summary="OpenAI 表示研究将推动通用人工智能发展。"
-                    )
-                ),
+                new=AsyncMock(side_effect=_mark_summary),
             ) as summarize,
             patch("app.crawl.generate_report", return_value=report),
             patch("app.crawl.store.save_report"),

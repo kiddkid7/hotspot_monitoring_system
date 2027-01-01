@@ -142,6 +142,7 @@ def init_db() -> None:
             raise
     _ensure_user_email_columns()
     _ensure_user_notification_columns()
+    _ensure_hotspot_metadata_columns()
     _seed_settings()
     _seed_users()
     _migrate_sqlite_if_needed()
@@ -175,6 +176,31 @@ def _ensure_user_notification_columns() -> None:
         execute(
             "ALTER TABLE users ADD COLUMN email_notifications_enabled TINYINT(1) NOT NULL DEFAULT 1"
         )
+
+
+def _ensure_hotspot_metadata_columns() -> None:
+    columns = {row.get("Field") for row in query("SHOW COLUMNS FROM hotspots")}
+    statements = []
+    if "source_kind" not in columns:
+        statements.append("ADD COLUMN source_kind VARCHAR(16) NOT NULL DEFAULT ''")
+    if "publisher" not in columns:
+        statements.append("ADD COLUMN publisher VARCHAR(64) NOT NULL DEFAULT ''")
+    if "platform" not in columns:
+        statements.append("ADD COLUMN platform VARCHAR(24) NOT NULL DEFAULT ''")
+    if "discovered_by" not in columns:
+        statements.append("ADD COLUMN discovered_by VARCHAR(120) NOT NULL DEFAULT ''")
+    if "view_count" not in columns:
+        statements.append("ADD COLUMN view_count INT NOT NULL DEFAULT 0")
+    if "like_count" not in columns:
+        statements.append("ADD COLUMN like_count INT NOT NULL DEFAULT 0")
+    if "comment_count" not in columns:
+        statements.append("ADD COLUMN comment_count INT NOT NULL DEFAULT 0")
+    if "favorite_count" not in columns:
+        statements.append("ADD COLUMN favorite_count INT NOT NULL DEFAULT 0")
+    if "engagement_score" not in columns:
+        statements.append("ADD COLUMN engagement_score INT NOT NULL DEFAULT 0")
+    if statements:
+        execute("ALTER TABLE hotspots " + ", ".join(statements))
 
 
 def _seed_settings() -> None:
@@ -784,7 +810,7 @@ def save_hotspots(
     topic: str = "",
     user_id: int | None = None,
 ) -> None:
-    from .tools import source_channel_codes
+    from .tools import discovered_by_codes, enrich_publisher_fields
 
     if user_id is None:
         session = query("SELECT user_id FROM sessions WHERE id = ?", (session_id,))
@@ -792,10 +818,17 @@ def save_hotspots(
     if not user_id:
         raise ValueError("保存热点需要用户编号")
     for item in items:
+        enrich_publisher_fields(item)
+        publisher = str(item.get("publisher") or "")[:64]
         execute(
             """
-            INSERT INTO hotspots (session_id, task_id, title, summary, url, source, relevance, importance, is_real, topic, user_id, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO hotspots (
+              session_id, task_id, title, summary, url, source,
+              source_kind, publisher, platform, discovered_by,
+              view_count, like_count, favorite_count, comment_count, engagement_score,
+              relevance, importance, is_real, topic, user_id, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 session_id,
@@ -803,7 +836,16 @@ def save_hotspots(
                 (item.get("title") or "")[:255],
                 item.get("summary", ""),
                 item.get("url", ""),
-                ",".join(source_channel_codes(item)),
+                publisher,
+                (item.get("source_kind") or "")[:16],
+                publisher,
+                (item.get("platform") or "")[:24],
+                ",".join(discovered_by_codes(item))[:120],
+                int(item.get("view_count") or 0),
+                int(item.get("like_count") or 0),
+                int(item.get("favorite_count") or 0),
+                int(item.get("comment_count") or 0),
+                int(item.get("engagement_score") or 0),
                 int(item.get("relevance") or 0),
                 item.get("importance", "medium"),
                 1 if item.get("is_real", True) else 0,
@@ -812,6 +854,12 @@ def save_hotspots(
                 _now(),
             ),
         )
+
+
+def _normalize_hotspot_row(row: dict[str, Any]) -> dict[str, Any]:
+    from .tools import normalize_hotspot_record
+
+    return normalize_hotspot_record(row)
 
 
 def create_task(keyword: str, session_id: int | None = None, user_id: int | None = None) -> dict[str, Any]:
@@ -873,7 +921,9 @@ def get_session_detail(session_id: int) -> dict[str, Any] | None:
         if isinstance(payload, str) and payload:
             step["payload"] = json.loads(payload)
     reports = query("SELECT * FROM reports WHERE session_id = ? ORDER BY id DESC", (session_id,))
-    hotspots = query("SELECT * FROM hotspots WHERE session_id = ? ORDER BY relevance DESC", (session_id,))
+    hotspots = _normalize_hotspot_rows(
+        query("SELECT * FROM hotspots WHERE session_id = ? ORDER BY relevance DESC", (session_id,))
+    )
     messages = list_messages(session_id)
     return {
         "session": sessions[0],
@@ -910,9 +960,11 @@ def list_reports(user_id: int | None = None) -> list[dict[str, Any]]:
     else:
         reports = query("SELECT * FROM reports WHERE user_id = ? ORDER BY id DESC LIMIT 30", (user_id,))
     for report in reports:
-        report["hotspots"] = query(
-            "SELECT * FROM hotspots WHERE session_id = ? ORDER BY relevance DESC",
-            (report["session_id"],),
+        report["hotspots"] = _normalize_hotspot_rows(
+            query(
+                "SELECT * FROM hotspots WHERE session_id = ? ORDER BY relevance DESC",
+                (report["session_id"],),
+            )
         )
     return reports
 
@@ -923,8 +975,14 @@ def list_memories() -> list[dict[str, Any]]:
 
 def list_hotspots(user_id: int | None = None) -> list[dict[str, Any]]:
     if user_id is None:
-        return query("SELECT * FROM hotspots ORDER BY id DESC LIMIT 50")
-    return query("SELECT * FROM hotspots WHERE user_id = ? ORDER BY id DESC LIMIT 50", (user_id,))
+        return _normalize_hotspot_rows(query("SELECT * FROM hotspots ORDER BY id DESC LIMIT 50"))
+    return _normalize_hotspot_rows(
+        query("SELECT * FROM hotspots WHERE user_id = ? ORDER BY id DESC LIMIT 50", (user_id,))
+    )
+
+
+def _normalize_hotspot_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [_normalize_hotspot_row(row) for row in rows]
 
 
 def get_settings() -> dict[str, str]:
@@ -1015,9 +1073,11 @@ def list_notifications(user_id: int | None = None) -> list[dict[str, Any]]:
         items = query("SELECT * FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 50", (user_id,))
     for item in items:
         if item.get("session_id"):
-            item["hotspots"] = query(
-                "SELECT * FROM hotspots WHERE session_id = ? ORDER BY relevance DESC",
-                (item["session_id"],),
+            item["hotspots"] = _normalize_hotspot_rows(
+                query(
+                    "SELECT * FROM hotspots WHERE session_id = ? ORDER BY relevance DESC",
+                    (item["session_id"],),
+                )
             )
             reports = query(
                 "SELECT topic, summary, suggestion FROM reports WHERE session_id = ? ORDER BY id DESC LIMIT 1",
@@ -1341,7 +1401,9 @@ def list_topic_briefings(days: int = 7, user_id: int | None = None) -> list[dict
         key = row.get("url") or row.get("title")
         if key in seen:
             continue
-        grouped[topic].append(row)
+        if "未获取到正文内容" in str(row.get("summary") or ""):
+            continue
+        grouped[topic].append(_normalize_hotspot_row(row))
 
     briefings = []
     for topic in topics:

@@ -19,12 +19,12 @@ class SummarizeHotspotsTests(unittest.IsolatedAsyncioTestCase):
                 return_value={0: "事件正文说明了更新内容和影响。"},
             ) as summarize,
         ):
-            await _summarize_hotspots(items)
+            kept = await _summarize_hotspots(items)
 
-        self.assertEqual(items[0]["summary"], "事件正文说明了更新内容和影响。")
+        self.assertEqual(kept[0]["summary"], "事件正文说明了更新内容和影响。")
         self.assertEqual(summarize.await_args.args[0][0]["content"], "事件正文说明了更新内容和影响。")
 
-    async def test_does_not_invent_summary_when_only_title_is_available(self):
+    async def test_drops_hotspots_when_only_title_is_available(self):
         items = [{"title": "发布公告", "content": "发布公告", "url": "https://example.com/news"}]
         with (
             patch(
@@ -34,7 +34,8 @@ class SummarizeHotspotsTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch("app.agent.llm.summarize_articles", new_callable=AsyncMock) as summarize,
         ):
-            await _summarize_hotspots(items)
+            kept = await _summarize_hotspots(items)
 
         summarize.assert_not_awaited()
-        self.assertIn("无法确认事件经过", items[0]["summary"])
+        self.assertEqual(kept, [])
+        self.assertEqual(items, [])

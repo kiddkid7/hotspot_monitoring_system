@@ -1,4 +1,4 @@
-import React from "react";
+import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 export const BentoGrid = ({
@@ -6,7 +6,7 @@ export const BentoGrid = ({
   children,
 }: {
   className?: string;
-  children?: React.ReactNode;
+  children?: ReactNode;
 }) => {
   return (
     <div
@@ -28,10 +28,10 @@ export const BentoGridItem = ({
   icon,
 }: {
   className?: string;
-  title?: string | React.ReactNode;
-  description?: string | React.ReactNode;
-  header?: React.ReactNode;
-  icon?: React.ReactNode;
+  title?: string | ReactNode;
+  description?: string | ReactNode;
+  header?: ReactNode;
+  icon?: ReactNode;
 }) => {
   return (
     <div
@@ -41,7 +41,7 @@ export const BentoGridItem = ({
       )}
     >
       {header}
-      <div className="transition duration-200">
+      <div className="transition duration-200 group-hover/bento:translate-x-2">
         {icon}
         <div className="mt-2 mb-2 font-sans font-bold text-neutral-600 dark:text-neutral-200">
           {title}
