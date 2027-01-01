@@ -37,6 +37,9 @@ export function publisherBadgeText(item) {
 
 export function heatBadgeText(item) {
   const score = Number(item?.engagement_score);
+  if (sourceKindOf(item) === "platform") {
+    return `热度 ${Number.isFinite(score) ? score : 0}`;
+  }
   if (Number.isFinite(score) && score > 0) return `热度 ${score}`;
   return "热度 -";
 }

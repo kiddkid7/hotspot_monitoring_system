@@ -111,6 +111,33 @@ class ParseSearchResultsTests(unittest.TestCase):
 
         self.assertEqual(tools.parse_search_results("bing", html, ["DeepSeek"]), [])
 
+    def test_parses_bing_news_rss_and_unwraps_publisher_url(self):
+        xml_text = """
+        <rss version="2.0">
+          <channel>
+            <item>
+              <title>全球AI大模型周调用量榜单出炉</title>
+              <link>http://www.bing.com/news/apiclick.aspx?url=https%3a%2f%2fnews.qq.com%2farticle%2fdemo</link>
+              <description>腾讯新闻报道了大模型调用量变化。</description>
+              <pubDate>Wed, 30 Dec 2026 22:01:42 GMT</pubDate>
+            </item>
+            <item>
+              <title>个人博客观点</title>
+              <link>https://theshamblog.com/ai-story</link>
+              <description>不应保留</description>
+            </item>
+          </channel>
+        </rss>
+        """
+
+        items = tools.parse_bing_news_rss(xml_text, ["大模型"])
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["url"], "https://news.qq.com/article/demo")
+        self.assertEqual(items[0]["source"], "news.qq.com")
+        self.assertEqual(items[0]["search_provider"], "bing")
+        self.assertTrue(items[0]["published_at"])
+
     def test_rejects_untrusted_personal_blog_domains(self):
         html = """
         <li class="b_algo">
@@ -154,8 +181,9 @@ class ParseSearchResultsTests(unittest.TestCase):
             [],
         )
 
+    @patch("app.store.seen_hotspot_urls", return_value=set())
     @patch("app.store.execute")
-    def test_save_hotspots_persists_channel_codes(self, execute):
+    def test_save_hotspots_persists_channel_codes(self, execute, _seen):
         store.save_hotspots(
             session_id=7,
             user_id=3,
@@ -170,9 +198,10 @@ class ParseSearchResultsTests(unittest.TestCase):
         )
 
         params = execute.call_args.args[1]
-        self.assertEqual(params[9], "bing,sogou")
-        self.assertEqual(params[6], "platform")
-        self.assertEqual(params[7], "x.com")
+        self.assertEqual(params[11], "bing,sogou")
+        self.assertEqual(params[8], "platform")
+        self.assertEqual(params[9], "x.com")
+        self.assertEqual(params[5], "https://x.com/example/status/1")
 
     def test_briefing_uses_acquisition_channels_instead_of_publisher_domains(self):
         briefing = tools.compose_briefing(
@@ -321,6 +350,8 @@ class ParseSearchResultsTests(unittest.TestCase):
                             "Url": "https://zhuanlan.zhihu.com/p/123?utm_source=openapi",
                             "VoteUpCount": 128,
                             "CommentCount": 15,
+                            "EditTime": 1798239190,
+                            "CreateTime": 1796130119,
                         }
                     ]
                 }
@@ -332,6 +363,7 @@ class ParseSearchResultsTests(unittest.TestCase):
         self.assertEqual(items[0]["like_count"], 128)
         self.assertEqual(items[0]["comment_count"], 15)
         self.assertGreater(items[0]["engagement_score"], 0)
+        self.assertTrue(items[0]["published_at"])
 
     def test_explicit_urgent_language_does_not_require_unavailable_engagement_data(self):
         result = tools.analyze_hotspots(
@@ -346,6 +378,130 @@ class ParseSearchResultsTests(unittest.TestCase):
         )
 
         self.assertEqual(result["items"][0]["importance"], "urgent")
+
+    def test_select_monitor_items_keeps_recent_official_and_hot_platform_items(self):
+        items = tools.select_monitor_items(
+            [
+                {
+                    "title": "OpenAI 发布新模型",
+                    "content": "官网公布了新模型细节。",
+                    "url": "https://openai.com/index/new-model",
+                    "source_kind": "official",
+                    "source_rank": 1,
+                    "search_provider": "bing",
+                    "discovered_by": ["bing"],
+                    "publishedAt": "2026-12-31 10:00:00",
+                },
+                {
+                    "title": "OpenAI 首页",
+                    "content": "OpenAI 官网首页",
+                    "url": "https://openai.com/",
+                    "source_kind": "official",
+                    "source_rank": 1,
+                    "search_provider": "bing",
+                    "discovered_by": ["bing"],
+                },
+                {
+                    "title": "过期官网新闻",
+                    "content": "这是一条旧闻。",
+                    "url": "https://openai.com/index/old-news",
+                    "source_kind": "official",
+                    "source_rank": 1,
+                    "search_provider": "bing",
+                    "discovered_by": ["bing"],
+                    "publishedAt": "2026-12-01 10:00:00",
+                },
+                {
+                    "title": "低热度官网转载",
+                    "content": "排名靠后的旧入口。",
+                    "url": "https://example.com/low-heat",
+                    "source_kind": "official",
+                    "source_rank": 10,
+                    "search_provider": "bing",
+                    "discovered_by": ["bing"],
+                },
+                {
+                    "title": "知乎讨论智能体",
+                    "content": "回答讨论了智能体落地。",
+                    "url": "https://www.zhihu.com/question/1/answer/2",
+                    "source_kind": "platform",
+                    "platform": "zhihu",
+                    "search_provider": "zhihu",
+                    "discovered_by": ["zhihu"],
+                    "publishedAt": "2026-12-30 08:00:00",
+                    "engagement_score": 40,
+                    "like_count": 40,
+                },
+                {
+                    "title": "低热度知乎回答",
+                    "content": "几乎没有互动。",
+                    "url": "https://www.zhihu.com/question/1/answer/3",
+                    "source_kind": "platform",
+                    "platform": "zhihu",
+                    "search_provider": "zhihu",
+                    "discovered_by": ["zhihu"],
+                    "publishedAt": "2026-12-30 08:00:00",
+                    "engagement_score": 3,
+                    "like_count": 3,
+                },
+                {
+                    "title": "热门哔哩哔哩视频",
+                    "content": "播放和互动都较高。",
+                    "url": "https://www.bilibili.com/video/BV1xx411c7mD",
+                    "source_kind": "platform",
+                    "platform": "bilibili",
+                    "search_provider": "bilibili",
+                    "discovered_by": ["bilibili"],
+                    "publishedAt": "2026-12-30 08:00:00",
+                    "engagement_score": 800,
+                    "view_count": 4000,
+                },
+                {
+                    "title": "冷门哔哩哔哩视频",
+                    "content": "几乎没有播放。",
+                    "url": "https://www.bilibili.com/video/BV1yy411c7mD",
+                    "source_kind": "platform",
+                    "platform": "bilibili",
+                    "search_provider": "bilibili",
+                    "discovered_by": ["bilibili"],
+                    "publishedAt": "2026-12-30 08:00:00",
+                    "engagement_score": 0,
+                },
+                {
+                    "title": "Bing 找到的知乎文章",
+                    "content": "这是搜索引擎摘要。",
+                    "url": "https://zhuanlan.zhihu.com/p/999",
+                    "source_kind": "platform",
+                    "platform": "zhihu",
+                    "search_provider": "bing",
+                    "discovered_by": ["bing"],
+                    "publishedAt": "2026-12-30 08:00:00",
+                },
+            ]
+        )
+
+        titles = [item["title"] for item in items]
+        self.assertIn("OpenAI 发布新模型", titles)
+        self.assertIn("知乎讨论智能体", titles)
+        self.assertIn("热门哔哩哔哩视频", titles)
+        self.assertNotIn("低热度知乎回答", titles)
+        self.assertNotIn("冷门哔哩哔哩视频", titles)
+        self.assertNotIn("Bing 找到的知乎文章", titles)
+        self.assertNotIn("OpenAI 首页", titles)
+        self.assertNotIn("过期官网新闻", titles)
+        self.assertNotIn("低热度官网转载", titles)
+        official = next(item for item in items if item["title"] == "OpenAI 发布新模型")
+        self.assertGreaterEqual(official["engagement_score"], tools.OFFICIAL_HEAT_MIN)
+
+    def test_drop_seen_hotspots_skips_canonical_duplicates(self):
+        kept = tools.drop_seen_hotspots(
+            [
+                {"title": "旧闻", "url": "https://www.bilibili.com/video/BV1xx411c7mD/"},
+                {"title": "新闻", "url": "https://openai.com/index/new-model"},
+            ],
+            {"https://www.bilibili.com/video/BV1xx411c7mD"},
+        )
+        self.assertEqual([item["title"] for item in kept], ["新闻"])
 
     def test_report_identifies_unavailable_search_channels(self):
         report = tools.generate_report(
@@ -368,7 +524,9 @@ class SearchSourceTests(unittest.IsolatedAsyncioTestCase):
           <p>搜索结果摘要</p>
         </li>
         """
-        with patch("app.tools._fetch_search_page", new_callable=AsyncMock, return_value=html) as fetch:
+        with patch("app.tools._search_bing_news", new_callable=AsyncMock, return_value=[]), patch(
+            "app.tools._fetch_search_page", new_callable=AsyncMock, return_value=html
+        ) as fetch:
             result = await tools.search_source("bing", ["DeepSeek"])
 
         fetch.assert_awaited_once_with("bing", "DeepSeek")
@@ -378,6 +536,10 @@ class SearchSourceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reports_network_failure_without_fabricating_results(self):
         with patch(
+            "app.tools._search_bing_news",
+            new_callable=AsyncMock,
+            side_effect=tools.httpx.HTTPError("news unavailable"),
+        ), patch(
             "app.tools._fetch_search_page",
             new_callable=AsyncMock,
             side_effect=tools.httpx.HTTPError("upstream unavailable"),

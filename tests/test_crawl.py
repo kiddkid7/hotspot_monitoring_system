@@ -9,6 +9,16 @@ async def _mark_summary(items):
     return items
 
 
+class SelectActiveUsersTests(unittest.TestCase):
+    def test_keeps_requested_active_users_and_reports_missing_ids(self):
+        users = [{"id": 1, "username": "admin"}, {"id": 2, "username": "demo"}]
+        with patch("app.crawl.store.list_active_users", return_value=users):
+            selected, missing = crawl.select_active_users([2, 2, 9, "bad"])
+
+        self.assertEqual([item["id"] for item in selected], [2])
+        self.assertEqual(missing, [9])
+
+
 class RunUserCrawlTests(unittest.IsolatedAsyncioTestCase):
     async def test_summarizes_scheduled_hotspots_before_saving(self):
         item = {
@@ -25,7 +35,7 @@ class RunUserCrawlTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("app.crawl.store.get_user_settings", return_value={"schedule_keywords": "AI"}),
             patch("app.crawl.store.create_crawl_job", return_value={"id": 21}),
-            patch("app.crawl.store.recent_hotspot_urls", return_value=set()),
+            patch("app.crawl.store.seen_hotspot_urls", return_value=set()),
             patch("app.crawl.store.create_session", return_value=31),
             patch("app.crawl.store.update_session"),
             patch(

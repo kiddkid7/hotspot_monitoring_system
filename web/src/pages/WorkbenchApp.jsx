@@ -539,7 +539,8 @@ function ReportsView({ briefings, topics, loading, onOpenTasks }) {
                 </p>
               )}
               <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-slate-500">
-                <span>发现于 {item.created_at || "未知时间"}</span>
+                <span>{item.published_at ? `发布于 ${item.published_at}` : "发布时间未知"}</span>
+                <span>{item.created_at ? `收录于 ${item.created_at}` : "收录时间未知"}</span>
                 {formatEngagementLine(item) && <span>{formatEngagementLine(item)}</span>}
                 <OriginalLink className="text-blue-700" url={item.url} />
               </div>

@@ -159,6 +159,8 @@ CREATE TABLE IF NOT EXISTS hotspots (
   title VARCHAR(255) NOT NULL,
   summary TEXT NULL,
   url VARCHAR(500) NULL,
+  canonical_url VARCHAR(500) NOT NULL DEFAULT '',
+  published_at DATETIME NULL,
   source VARCHAR(64) NULL,
   source_kind VARCHAR(16) NOT NULL DEFAULT '',
   publisher VARCHAR(64) NOT NULL DEFAULT '',
@@ -176,6 +178,7 @@ CREATE TABLE IF NOT EXISTS hotspots (
   PRIMARY KEY (id),
   KEY idx_hotspots_topic_time (user_id, topic, created_at),
   KEY idx_hotspots_session (session_id),
+  KEY idx_hotspots_user_canonical (user_id, canonical_url),
   CONSTRAINT fk_hotspots_user FOREIGN KEY (user_id) REFERENCES users (id),
   CONSTRAINT fk_hotspots_session FOREIGN KEY (session_id) REFERENCES sessions (id),
   CONSTRAINT fk_hotspots_task FOREIGN KEY (task_id) REFERENCES tasks (id)

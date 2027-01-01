@@ -86,6 +86,16 @@ class ClearUserActivityStoreTests(unittest.TestCase):
         self.assertTrue(connection.committed)
         self.assertFalse(connection.rolled_back)
 
+    def test_startup_marks_interrupted_crawl_jobs_failed(self):
+        with patch("app.store.execute") as execute:
+            store.fail_interrupted_crawl_jobs()
+
+        sql, params = execute.call_args.args
+        self.assertIn("UPDATE crawl_jobs", sql)
+        self.assertEqual(params[0], "failed")
+        self.assertEqual(params[1], "服务重启，抓取任务已中断")
+        self.assertEqual(params[3], "running")
+
     def test_clear_rolls_back_and_refuses_a_running_user_crawl(self):
         connection = self.FakeConnection(running_job={"id": 17})
         with patch("app.store.connect", return_value=connection):

@@ -121,6 +121,10 @@ class ScheduleRequest(BaseModel):
     schedule_enabled: bool | None = None
 
 
+class ScheduleRunRequest(BaseModel):
+    user_ids: list[int] = Field(default_factory=list)
+
+
 class UserCreateRequest(BaseModel):
     username: str = Field(min_length=2, max_length=40)
     password: str = Field(min_length=4, max_length=80)
@@ -594,11 +598,23 @@ def put_schedule(body: ScheduleRequest, request: Request) -> dict:
 
 
 @app.post("/api/schedule/run")
-async def run_schedule(request: Request) -> dict:
+async def run_schedule(body: ScheduleRunRequest, request: Request) -> dict:
     auth.require_admin(request)
-    result = await scheduler.run_once("manual")
+    user_ids = []
+    for raw in body.user_ids:
+        try:
+            user_id = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if user_id not in user_ids:
+            user_ids.append(user_id)
+    if not user_ids:
+        raise HTTPException(status_code=400, detail="请选择要抓取的用户")
+    result = await scheduler.run_once("manual", user_ids)
     if not result.get("ok") and result.get("message") == "已有抓取任务正在执行":
         raise HTTPException(status_code=409, detail=result["message"])
+    if not result.get("ok") and result.get("message") == "没有可抓取的启用用户":
+        raise HTTPException(status_code=400, detail="所选用户未启用或不存在")
     return {**result, "schedule": scheduler.status()}
 
 

@@ -147,6 +147,7 @@ def init_db() -> None:
     _seed_users()
     _migrate_sqlite_if_needed()
     _ensure_user_schedules()
+    fail_interrupted_crawl_jobs()
 
 
 def _ensure_user_email_columns() -> None:
@@ -199,8 +200,36 @@ def _ensure_hotspot_metadata_columns() -> None:
         statements.append("ADD COLUMN favorite_count INT NOT NULL DEFAULT 0")
     if "engagement_score" not in columns:
         statements.append("ADD COLUMN engagement_score INT NOT NULL DEFAULT 0")
+    if "canonical_url" not in columns:
+        statements.append("ADD COLUMN canonical_url VARCHAR(500) NOT NULL DEFAULT ''")
+    if "published_at" not in columns:
+        statements.append("ADD COLUMN published_at DATETIME NULL")
     if statements:
         execute("ALTER TABLE hotspots " + ", ".join(statements))
+    from .tools import _canonical_content_url
+
+    rows = query("SELECT id, url, canonical_url FROM hotspots WHERE url IS NOT NULL AND url != ''")
+    for row in rows:
+        canonical = _canonical_content_url(str(row.get("url") or ""))[:500]
+        if canonical and canonical != str(row.get("canonical_url") or ""):
+            execute("UPDATE hotspots SET canonical_url = ? WHERE id = ?", (canonical, row["id"]))
+    indexes = {row.get("Key_name") for row in query("SHOW INDEX FROM hotspots")}
+    if "uk_hotspots_user_canonical" not in indexes and "idx_hotspots_user_canonical" not in indexes:
+        duplicates = query(
+            """
+            SELECT user_id, canonical_url, COUNT(*) AS total
+            FROM hotspots
+            GROUP BY user_id, canonical_url
+            HAVING total > 1
+            """
+        )
+        if duplicates:
+            execute("ALTER TABLE hotspots ADD KEY idx_hotspots_user_canonical (user_id, canonical_url)")
+        else:
+            try:
+                execute("ALTER TABLE hotspots ADD UNIQUE KEY uk_hotspots_user_canonical (user_id, canonical_url)")
+            except Exception:
+                execute("ALTER TABLE hotspots ADD KEY idx_hotspots_user_canonical (user_id, canonical_url)")
 
 
 def _seed_settings() -> None:
@@ -810,25 +839,30 @@ def save_hotspots(
     topic: str = "",
     user_id: int | None = None,
 ) -> None:
-    from .tools import discovered_by_codes, enrich_publisher_fields
+    from .tools import _canonical_content_url, discovered_by_codes, enrich_publisher_fields, format_published_at
 
     if user_id is None:
         session = query("SELECT user_id FROM sessions WHERE id = ?", (session_id,))
         user_id = session[0]["user_id"] if session else None
     if not user_id:
         raise ValueError("保存热点需要用户编号")
+    seen = seen_hotspot_urls(user_id)
     for item in items:
         enrich_publisher_fields(item)
+        canonical = _canonical_content_url(str(item.get("canonical_url") or item.get("url") or ""))[:500]
+        if canonical and canonical in seen:
+            continue
         publisher = str(item.get("publisher") or "")[:64]
+        published_at = format_published_at(item.get("published_at") or item.get("publishedAt") or "") or None
         execute(
             """
             INSERT INTO hotspots (
-              session_id, task_id, title, summary, url, source,
+              session_id, task_id, title, summary, url, canonical_url, published_at, source,
               source_kind, publisher, platform, discovered_by,
               view_count, like_count, favorite_count, comment_count, engagement_score,
               relevance, importance, is_real, topic, user_id, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 session_id,
@@ -836,6 +870,8 @@ def save_hotspots(
                 (item.get("title") or "")[:255],
                 item.get("summary", ""),
                 item.get("url", ""),
+                canonical,
+                published_at,
                 publisher,
                 (item.get("source_kind") or "")[:16],
                 publisher,
@@ -854,6 +890,8 @@ def save_hotspots(
                 _now(),
             ),
         )
+        if canonical:
+            seen.add(canonical)
 
 
 def _normalize_hotspot_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -982,7 +1020,9 @@ def list_hotspots(user_id: int | None = None) -> list[dict[str, Any]]:
 
 
 def _normalize_hotspot_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [_normalize_hotspot_row(row) for row in rows]
+    from .tools import visible_hotspot_record
+
+    return [_normalize_hotspot_row(row) for row in rows if visible_hotspot_record(row)]
 
 
 def get_settings() -> dict[str, str]:
@@ -1392,6 +1432,8 @@ def list_topic_briefings(days: int = 7, user_id: int | None = None) -> list[dict
             """,
             (user_id, cutoff),
         )
+    from .tools import visible_hotspot_record
+
     grouped: dict[str, list[dict[str, Any]]] = {topic: [] for topic in topics}
     for row in rows:
         topic = row.get("topic_name") or "AI"
@@ -1403,7 +1445,10 @@ def list_topic_briefings(days: int = 7, user_id: int | None = None) -> list[dict
             continue
         if "未获取到正文内容" in str(row.get("summary") or ""):
             continue
-        grouped[topic].append(_normalize_hotspot_row(row))
+        normalized = _normalize_hotspot_row(row)
+        if not visible_hotspot_record(normalized):
+            continue
+        grouped[topic].append(normalized)
 
     briefings = []
     for topic in topics:
@@ -1460,6 +1505,17 @@ def create_crawl_job(trigger_type: str, keywords: str, user_id: int | None = Non
     return query("SELECT * FROM crawl_jobs WHERE id = ?", (job_id,))[0]
 
 
+def fail_interrupted_crawl_jobs() -> None:
+    execute(
+        """
+        UPDATE crawl_jobs
+        SET status = ?, message = ?, finished_at = ?
+        WHERE status = ?
+        """,
+        ("failed", "服务重启，抓取任务已中断", _now(), "running"),
+    )
+
+
 def finish_crawl_job(job_id: int, status: str, hotspot_count: int, message: str) -> dict[str, Any]:
     execute(
         """
@@ -1486,27 +1542,39 @@ def list_crawl_jobs(limit: int = 20, user_id: int | None = None) -> list[dict[st
     return query("SELECT * FROM crawl_jobs WHERE user_id = ? ORDER BY id DESC LIMIT ?", (user_id, limit))
 
 
-def recent_hotspot_urls(hours: int = 24, user_id: int | None = None) -> set[str]:
-    cutoff = (datetime.now() - timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
+def seen_hotspot_urls(user_id: int | None = None) -> set[str]:
+    from .tools import _canonical_content_url
+
     if user_id is None:
         rows = query(
             """
-            SELECT url FROM hotspots
-            WHERE url IS NOT NULL AND url != ''
-              AND created_at >= ?
-            """,
-            (cutoff,),
+            SELECT url, canonical_url FROM hotspots
+            WHERE (canonical_url IS NOT NULL AND canonical_url != '')
+               OR (url IS NOT NULL AND url != '')
+            """
         )
     else:
         rows = query(
             """
-            SELECT url FROM hotspots
-            WHERE user_id = ? AND url IS NOT NULL AND url != ''
-              AND created_at >= ?
+            SELECT url, canonical_url FROM hotspots
+            WHERE user_id = ?
+              AND (
+                (canonical_url IS NOT NULL AND canonical_url != '')
+                OR (url IS NOT NULL AND url != '')
+              )
             """,
-            (user_id, cutoff),
+            (user_id,),
         )
-    return {row["url"] for row in rows if row.get("url")}
+    seen: set[str] = set()
+    for row in rows:
+        canonical = str(row.get("canonical_url") or "").strip() or _canonical_content_url(str(row.get("url") or ""))
+        if canonical:
+            seen.add(canonical)
+    return seen
+
+
+def recent_hotspot_urls(hours: int = 24, user_id: int | None = None) -> set[str]:
+    return seen_hotspot_urls(user_id)
 
 
 def now_text() -> str:

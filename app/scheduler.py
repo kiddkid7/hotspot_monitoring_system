@@ -98,7 +98,7 @@ async def _run_due_user(user: dict) -> dict:
         _running = False
 
 
-async def run_once(trigger_type: str = "manual") -> dict:
+async def run_once(trigger_type: str = "manual", user_ids: list[int] | None = None) -> dict:
     global _running
     async with _lock:
         if _running:
@@ -106,9 +106,13 @@ async def run_once(trigger_type: str = "manual") -> dict:
         _running = True
     try:
         logger.info("[调度] 开始执行抓取  trigger=%s", trigger_type)
-        result = await run_scheduled_crawl(trigger_type)
+        result = await run_scheduled_crawl(trigger_type, user_ids)
         logger.info("[调度] 抓取结束  %s", result.get("message") or "")
-        _record_user_runs(store.list_active_users(), store.now_text())
+        targets = store.list_active_users()
+        if user_ids is not None:
+            wanted = {int(user_id) for user_id in user_ids}
+            targets = [user for user in targets if int(user["id"]) in wanted]
+        _record_user_runs(targets, store.now_text())
         return result
     finally:
         _running = False

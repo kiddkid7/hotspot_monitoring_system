@@ -14,6 +14,7 @@ from .tools import (
     expand_query,
     merge_search_items,
     search_source,
+    select_monitor_items,
 )
 
 Emit = Callable[[dict[str, Any]], Awaitable[None]]
@@ -196,8 +197,14 @@ def build_search_reply(keyword: str, items: list[dict[str, Any]], notification: 
     return reply
 
 
+SUMMARY_BATCH_SIZE = 8
+
+
+def _apply_title_fallback(item: dict[str, Any]) -> None:
+    item["summary"] = tools.fallback_hotspot_summary(item) or str(item.get("title") or "").strip()
+
+
 async def _summarize_hotspots(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    limit = 8
     pages = await asyncio.gather(
         *(tools.fetch_article_text(str(item.get("url") or "")) for item in items)
     )
@@ -205,40 +212,45 @@ async def _summarize_hotspots(items: list[dict[str, Any]]) -> list[dict[str, Any
     article_texts: list[str] = []
     for item, (article_text, error) in zip(items, pages):
         title = str(item.get("title") or "").strip()
-        content = tools.usable_hotspot_text(item, article_text)
+        content = tools.usable_hotspot_text(item, article_text) or title
         if not content:
-            logger.info("[摘要] 丢弃无法读取的热点，title=%s，原因=%s", title, error or "搜索结果没有摘要")
+            logger.info("[摘要] 丢弃无标题热点，原因=%s", error or "搜索结果没有标题")
             continue
-        item["summary"] = "本轮未生成事件摘要，请查看原文。"
+        _apply_title_fallback(item)
         kept.append(item)
         article_texts.append(content)
 
     dropped = len(items) - len(kept)
     if dropped:
-        logger.info("[摘要] 已过滤 %s 条无法读取正文的热点", dropped)
+        logger.info("[摘要] 已过滤 %s 条无标题热点", dropped)
         items[:] = kept
 
-    selected = kept[:limit]
-    if len(kept) > limit:
-        logger.info("[摘要] 本轮热点共 %s 条，仅为前 %s 条生成事件摘要", len(kept), limit)
-
-    sources = [
-        {"id": index, "title": str(item.get("title") or "").strip(), "content": article_texts[index]}
-        for index, item in enumerate(selected)
+    pending = [
+        (index, item)
+        for index, item in enumerate(kept)
+        if article_texts[index] and article_texts[index] != str(item.get("title") or "").strip()
     ]
-    if not sources:
-        return kept
-    try:
-        summaries = await llm.summarize_articles(sources)
-    except llm.LlmError as exc:
-        logger.info("[摘要] AI 事件摘要生成失败：%s", exc)
-        for source in sources:
-            selected[source["id"]]["summary"] = "AI 摘要生成失败，请查看原文。"
+    if not pending:
         return kept
 
-    for item_id, summary in summaries.items():
-        if 0 <= item_id < len(selected):
-            selected[item_id]["summary"] = summary
+    for start in range(0, len(pending), SUMMARY_BATCH_SIZE):
+        batch = pending[start : start + SUMMARY_BATCH_SIZE]
+        sources = [
+            {
+                "id": local_id,
+                "title": str(item.get("title") or "").strip(),
+                "content": article_texts[index],
+            }
+            for local_id, (index, item) in enumerate(batch)
+        ]
+        try:
+            summaries = await llm.summarize_articles(sources)
+        except llm.LlmError as exc:
+            logger.info("[摘要] AI 事件摘要生成失败，改用标题兜底：%s", exc)
+            continue
+        for local_id, summary in summaries.items():
+            if 0 <= local_id < len(batch) and str(summary or "").strip():
+                batch[local_id][1]["summary"] = str(summary).strip()
     return kept
 
 
@@ -393,6 +405,7 @@ class HotspotAgent:
         await emit({"type": "status", "text": "正在筛选有效热点…"})
         collected = merge_search_items(collected)
         await enrich_hotspot_engagement(collected)
+        collected = select_monitor_items(collected)
         analysis = analyze_hotspots(keyword, collected)
         await self._emit_step(
             session_id,

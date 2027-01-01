@@ -8,11 +8,13 @@ from .logutil import get_logger, log_items
 from .notify import notify_hotspots
 from .tools import (
     analyze_hotspots,
+    drop_seen_hotspots,
     enrich_hotspot_engagement,
     expand_query,
     generate_report,
     merge_search_items,
     search_source,
+    select_monitor_items,
 )
 
 logger = get_logger()
@@ -51,7 +53,9 @@ async def crawl_keyword(keyword: str) -> dict[str, Any]:
             logger.info("[抓取] %s / %s 失败：%s", keyword, source, result.get("error") or "未知错误")
     merged = _merge_items(collected)
     await enrich_hotspot_engagement(merged)
-    analysis = analyze_hotspots(keyword, merged)
+    monitored = select_monitor_items(merged)
+    logger.info("[抓取] %s 新鲜度/热度筛选后  %s -> %s", keyword, len(merged), len(monitored))
+    analysis = analyze_hotspots(keyword, monitored)
     log_items(f"[抓取] {keyword} 筛选后", analysis["items"])
     return {
         "keyword": keyword,
@@ -75,7 +79,7 @@ async def run_user_crawl(user: dict[str, Any], trigger_type: str = "schedule") -
     session_ids: list[int] = []
 
     try:
-        seen_urls = store.recent_hotspot_urls(24, user_id)
+        seen_urls = store.seen_hotspot_urls(user_id)
         all_items: list[dict[str, Any]] = []
         notifications: list[dict[str, Any]] = []
         for keyword in keywords:
@@ -84,12 +88,10 @@ async def run_user_crawl(user: dict[str, Any], trigger_type: str = "schedule") -
             store.update_session(session_id, intent="schedule", keyword=keyword)
             result = await crawl_keyword(keyword)
             items = result["items"]
-            fresh_items = [
-                item
-                for item in items
-                if not item.get("url") or item.get("url") not in seen_urls
-            ]
-            report_items = fresh_items or items
+            report_items = drop_seen_hotspots(items, seen_urls)
+            skipped = len(items) - len(report_items)
+            if skipped:
+                logger.info("[抓取] %s 跳过 %s 条已入库热点", keyword, skipped)
             report_items = await _summarize_hotspots(report_items)
             report = generate_report(
                 keyword,
@@ -148,10 +150,37 @@ async def run_user_crawl(user: dict[str, Any], trigger_type: str = "schedule") -
         return {"ok": False, "job": finished, "user_id": user_id, "message": str(exc)}
 
 
-async def run_scheduled_crawl(trigger_type: str = "schedule") -> dict[str, Any]:
+def select_active_users(user_ids: list[int] | None = None) -> tuple[list[dict[str, Any]], list[int]]:
     users = store.list_active_users()
+    if user_ids is None:
+        return users, []
+    by_id = {int(user["id"]): user for user in users}
+    selected: list[dict[str, Any]] = []
+    missing: list[int] = []
+    seen: set[int] = set()
+    for raw in user_ids:
+        try:
+            user_id = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if user_id in seen:
+            continue
+        seen.add(user_id)
+        user = by_id.get(user_id)
+        if user:
+            selected.append(user)
+        else:
+            missing.append(user_id)
+    return selected, missing
+
+
+async def run_scheduled_crawl(
+    trigger_type: str = "schedule",
+    user_ids: list[int] | None = None,
+) -> dict[str, Any]:
+    users, missing_ids = select_active_users(user_ids)
     if not users:
-        return {"ok": False, "message": "没有可抓取的启用用户"}
+        return {"ok": False, "message": "没有可抓取的启用用户", "missing_user_ids": missing_ids}
 
     results = []
     all_items: list[dict[str, Any]] = []
@@ -169,6 +198,8 @@ async def run_scheduled_crawl(trigger_type: str = "schedule") -> dict[str, Any]:
     message = f"已为 {ok_count} 个用户完成抓取，共保留 {len(all_items)} 条热点"
     if failed:
         message += f"，{failed} 个用户失败"
+    if missing_ids:
+        message += f"，跳过 {len(missing_ids)} 个未启用或不存在的用户"
     last_ok = next((item for item in reversed(results) if item.get("ok")), results[-1])
     return {
         "ok": failed == 0,

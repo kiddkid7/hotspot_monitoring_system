@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Bell,
   ChartBar,
@@ -50,7 +50,11 @@ export default function AdminApp() {
   const [scheduleHint, setScheduleHint] = useState("");
   const [scheduleRunPending, setScheduleRunPending] = useState(false);
   const [scheduleRunMessage, setScheduleRunMessage] = useState("");
+  const [crawlPickerOpen, setCrawlPickerOpen] = useState(false);
+  const [crawlUserQuery, setCrawlUserQuery] = useState("");
+  const [selectedCrawlUserIds, setSelectedCrawlUserIds] = useState([]);
   const [userHint, setUserHint] = useState("");
+  const [userNotice, setUserNotice] = useState(null);
   const [emailToggleUserId, setEmailToggleUserId] = useState(null);
   const [clearUserDataUserId, setClearUserDataUserId] = useState(null);
   const [newUser, setNewUser] = useState({ username: "", display_name: "", password: "", role: "user" });
@@ -98,6 +102,10 @@ export default function AdminApp() {
     return () => clearInterval(timer);
   }, [view, scheduleDirty, selectedSessionId]);
 
+  useEffect(() => {
+    if (userNotice && userHint !== userNotice.text) setUserNotice(null);
+  }, [userHint, userNotice]);
+
   const sessionKeywords = [...new Set((data.sessions || []).map((item) => item.keyword).filter(Boolean))].sort();
   const sessions = (data.sessions || []).filter((item) => {
     if (appliedSessionQuery.user_id && String(item.user_id) !== String(appliedSessionQuery.user_id)) return false;
@@ -106,6 +114,39 @@ export default function AdminApp() {
     if (appliedSessionQuery.keyword && (item.keyword || "") !== appliedSessionQuery.keyword) return false;
     return true;
   });
+  const crawlCandidates = useMemo(() => {
+    const keyword = crawlUserQuery.trim().toLowerCase();
+    return (data.users || []).filter((item) => {
+      if (item.status && item.status !== "active") return false;
+      if (!keyword) return true;
+      return `${item.username || ""} ${item.display_name || ""}`.toLowerCase().includes(keyword);
+    });
+  }, [data.users, crawlUserQuery]);
+
+  async function runSelectedCrawl() {
+    if (scheduleRunPending || !selectedCrawlUserIds.length) return;
+    const names = (data.users || [])
+      .filter((item) => selectedCrawlUserIds.includes(item.id))
+      .map((item) => item.display_name || item.username)
+      .join("、");
+    setScheduleRunPending(true);
+    setCrawlPickerOpen(false);
+    setScheduleRunMessage(`正在为 ${names || "所选用户"} 执行一次抓取…`);
+    try {
+      const result = await apiJson("/api/schedule/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_ids: selectedCrawlUserIds }),
+      });
+      setScheduleRunMessage(result.message || "抓取完成。");
+      await refreshAdmin();
+    } catch (error) {
+      setScheduleRunMessage(error.message || "抓取失败。");
+    } finally {
+      setScheduleRunPending(false);
+    }
+  }
+
   const visibleUsers = (data.users || []).filter((item) => {
     const text = `${item.username} ${item.display_name || ""} ${item.role} ${item.status} ${item.notify_email || ""} ${ROLE_LABEL[item.role] || ""} ${USER_STATUS[item.status] || ""} ${IMPORTANCE_LABEL[item.notify_min_importance] || ""}`.toLowerCase();
     return text.includes(appliedUserQuery.trim().toLowerCase());
@@ -180,10 +221,17 @@ export default function AdminApp() {
     }
   }
 
+  function showClearNotice(type, text) {
+    setUserHint(text);
+    setUserNotice({ type, text });
+    window.alert(text);
+  }
+
   async function clearUserData(item) {
     if (clearUserDataUserId !== null) return;
     setClearUserDataUserId(item.id);
     setUserHint("");
+    setUserNotice(null);
     try {
       const { counts } = await apiJson(`/api/admin/users/${item.id}/data/count`);
       const summary = Object.entries(counts)
@@ -191,7 +239,7 @@ export default function AdminApp() {
         .map(([key, count]) => `${USER_ACTIVITY_LABEL[key] || key} ${count} 条`)
         .join("、");
       if (!summary) {
-        setUserHint(`${item.username} 当前没有可清理的活动数据。`);
+        showClearNotice("info", `${item.username} 当前没有可清理的活动数据。`);
         return;
       }
       if (!window.confirm(
@@ -202,10 +250,10 @@ export default function AdminApp() {
         .filter(([, count]) => count > 0)
         .map(([key, count]) => `${USER_ACTIVITY_LABEL[key] || key} ${count} 条`)
         .join("、");
-      setUserHint(`已清空 ${item.username} 的活动数据：${deleted || "无记录"}。账号及个人配置已保留。`);
+      showClearNotice("success", `清空成功：已删除 ${item.username} 的活动数据${deleted ? `（${deleted}）` : ""}。账号及个人配置已保留。`);
       await refreshAdmin();
     } catch (error) {
-      setUserHint(error.message);
+      showClearNotice("error", `清空失败：${error.message || "请稍后重试"}`);
     } finally {
       setClearUserDataUserId(null);
     }
@@ -480,7 +528,7 @@ export default function AdminApp() {
 
       {view === "users" && (
         <section>
-          <PageHead title="用户管理" description="可清空指定用户的热点记录；该操作不会删除会话、简报或通知。用户账号支持单独编辑或删除。" />
+          <PageHead title="用户管理" description="可清空指定用户的活动数据，包括热点、简报、通知和邮件发送记录、会话、跟踪任务、抓取记录和记忆。账号、个人资料、登录状态、监测主题、抓取计划、通知设置和邮箱配置会保留。用户账号支持单独编辑或删除。" />
           <div className="mb-3 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
             <form
               className="flex w-full flex-col gap-2 sm:flex-row sm:items-center md:max-w-xl"
@@ -508,7 +556,22 @@ export default function AdminApp() {
               </button>
             </div>
           </div>
-          {userHint && !userDialog && <p className="mb-3 text-sm text-slate-500" role="status" aria-live="polite">{userHint}</p>}
+          {userNotice && !userDialog && (
+            <p
+              className={`mb-3 rounded-xl border px-3 py-2 text-sm ${
+                userNotice.type === "success"
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                  : userNotice.type === "error"
+                    ? "border-red-200 bg-red-50 text-red-700"
+                    : "border-slate-200 bg-slate-50 text-slate-700"
+              }`}
+              role={userNotice.type === "error" ? "alert" : "status"}
+              aria-live="polite"
+            >
+              {userNotice.text}
+            </p>
+          )}
+          {userHint && !userNotice && !userDialog && <p className="mb-3 text-sm text-slate-500" role="status" aria-live="polite">{userHint}</p>}
           <div className="max-h-[62vh] overflow-auto rounded-2xl border border-slate-200 bg-white">
             <table className="min-w-full whitespace-nowrap text-left text-sm">
               <thead className="bg-slate-50 text-slate-500">
@@ -945,19 +1008,11 @@ export default function AdminApp() {
                       type="button"
                       className={`${ghostButtonClass} disabled:cursor-not-allowed disabled:opacity-50`}
                       disabled={scheduleRunPending}
-                      onClick={async () => {
+                      onClick={() => {
                         if (scheduleRunPending) return;
-                        setScheduleRunPending(true);
-                        setScheduleRunMessage("正在为所有启用账号执行一次抓取…");
-                        try {
-                          const result = await apiJson("/api/schedule/run", { method: "POST" });
-                          setScheduleRunMessage(result.message || "抓取完成。");
-                          await refreshAdmin();
-                        } catch (error) {
-                          setScheduleRunMessage(error.message);
-                        } finally {
-                          setScheduleRunPending(false);
-                        }
+                        setCrawlUserQuery("");
+                        setSelectedCrawlUserIds([]);
+                        setCrawlPickerOpen(true);
                       }}
                     >
                       {scheduleRunPending ? "抓取中…" : "立即抓取一次"}
@@ -1007,6 +1062,57 @@ export default function AdminApp() {
                 </button>
                 <p className="mt-3 text-sm text-slate-500">{scheduleHint}</p>
               </form>
+              {crawlPickerOpen && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" onClick={() => setCrawlPickerOpen(false)}>
+                  <div
+                    className="flex max-h-[80vh] w-full max-w-lg flex-col rounded-2xl border border-slate-200 bg-white p-5 shadow-xl"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="crawl-user-picker-title"
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <h3 id="crawl-user-picker-title" className="text-lg font-semibold text-slate-900">选择抓取用户</h3>
+                    <p className="mt-1 text-sm text-slate-500">可搜索用户名或显示名，支持多选。只会抓取已启用的账号。</p>
+                    <input
+                      className={`${inputClass} mt-4`}
+                      value={crawlUserQuery}
+                      placeholder="搜索用户名或显示名"
+                      onChange={(event) => setCrawlUserQuery(event.target.value)}
+                      autoFocus
+                    />
+                    <div className="mt-3 min-h-0 flex-1 overflow-auto rounded-xl border border-slate-200">
+                      {crawlCandidates.map((item) => {
+                        const checked = selectedCrawlUserIds.includes(item.id);
+                        return (
+                          <label key={item.id} className="flex cursor-pointer items-center gap-3 border-b border-slate-100 px-3 py-3 last:border-b-0 hover:bg-slate-50">
+                            <input
+                              type="checkbox"
+                              className="h-4 w-4 accent-blue-700"
+                              checked={checked}
+                              onChange={() => {
+                                setSelectedCrawlUserIds((ids) => (
+                                  checked ? ids.filter((id) => id !== item.id) : [...ids, item.id]
+                                ));
+                              }}
+                            />
+                            <span className="min-w-0">
+                              <span className="block text-sm font-medium text-slate-900">{item.display_name || item.username}</span>
+                              <span className="block text-xs text-slate-500">{item.username}</span>
+                            </span>
+                          </label>
+                        );
+                      })}
+                      {!crawlCandidates.length && <p className="px-3 py-6 text-sm text-slate-500">没有匹配的启用用户。</p>}
+                    </div>
+                    <div className="mt-4 flex justify-end gap-2">
+                      <button type="button" className={ghostButtonClass} onClick={() => setCrawlPickerOpen(false)}>取消</button>
+                      <button type="button" className={buttonClass} disabled={!selectedCrawlUserIds.length} onClick={runSelectedCrawl}>
+                        开始抓取{selectedCrawlUserIds.length ? `（${selectedCrawlUserIds.length}）` : ""}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </>
           )}
           {taskTab === "jobs" && (
