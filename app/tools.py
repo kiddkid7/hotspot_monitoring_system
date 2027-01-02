@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from typing import Any, Iterator
-from urllib.parse import parse_qs, quote_plus, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, quote_plus, urlsplit, urlunsplit
 
 import html as html_lib
 import xml.etree.ElementTree as ET
@@ -36,14 +36,18 @@ EXPANSIONS = {
 }
 
 SEARCH_MIN_INTERVAL_SECONDS = 2.0
+SOGOU_MIN_INTERVAL_SECONDS = 3.0
+SOGOU_COOLDOWN_SECONDS = 15 * 60
 FRESHNESS_DAYS = 7
-OFFICIAL_HEAT_MIN = 40
+OFFICIAL_HEAT_MIN = 32
 ZHIHU_HEAT_MIN = 40
-BILIBILI_HEAT_MIN = 800
+BILIBILI_HEAT_MIN = 10
+WEIBO_HEAT_MIN = 20
+HACKERNEWS_HEAT_MIN = 10
 SEARCH_PROVIDERS: dict[str, str] = {
     "bing": "https://www.bing.com/search?q={query}&count=10&setlang=zh-CN",
     "duckduckgo": "https://html.duckduckgo.com/html/?q={query}",
-    "sogou": "https://www.sogou.com/web?query={query}",
+    "sogou": "https://www.sogou.com/web?query={query}&ie=utf-8",
 }
 TRUSTED_PUBLISHER_DOMAINS = {
     "openai.com",
@@ -115,12 +119,14 @@ TRUSTED_PUBLISHER_DOMAINS = {
     "jiemian.com",
     "guancha.cn",
 }
-SEARCH_SOURCE_LABELS = {"bing": "Bing", "duckduckgo": "DuckDuckGo", "sogou": "搜狗"}
+SEARCH_SOURCE_LABELS = {"bing": "Bing", "duckduckgo": "DuckDuckGo", "baidu": "百度", "sogou": "搜狗"}
 CRAWL_SOURCE_LABELS = {
     "bing": "Bing",
     "sogou": "搜狗",
     "zhihu": "知乎",
     "bilibili": "哔哩哔哩",
+    "weibo": "微博",
+    "hackernews": "Hacker News",
 }
 BROWSER_HEADERS = {
     "User-Agent": (
@@ -140,6 +146,7 @@ DIRECT_CHANNEL_DOMAINS = {
     "youtu.be": "youtube",
     "zhihu.com": "zhihu",
     "weibo.com": "weibo",
+    "weibo.cn": "weibo",
     "douyin.com": "douyin",
     "github.com": "github",
     "ycombinator.com": "hackernews",
@@ -147,6 +154,7 @@ DIRECT_CHANNEL_DOMAINS = {
 CHANNEL_LABELS = {
     **SEARCH_SOURCE_LABELS,
     **CRAWL_SOURCE_LABELS,
+    "baidu": "百度",
     "media": "媒体监测抓取",
     "x": "X / Twitter",
     "bilibili": "哔哩哔哩",
@@ -223,6 +231,7 @@ MEDIA_PUBLISHER_DOMAINS = {
 SEARCH_CHANNEL_CODES = set(SEARCH_SOURCE_LABELS)
 _rate_limiter_locks: dict[str, asyncio.Lock] = {}
 _last_search_request: dict[str, float] = {}
+_sogou_blocked_until = 0.0
 
 
 def expand_query(keyword: str) -> dict[str, Any]:
@@ -295,10 +304,15 @@ def _classes(node: _HtmlNode) -> set[str]:
 
 
 def _result_containers(root: _HtmlNode, provider: str) -> list[_HtmlNode]:
+    if provider == "sogou":
+        return [
+            node
+            for node in _walk(root)
+            if node.tag == "div" and _classes(node).intersection({"vrwrap", "rb"})
+        ]
     selectors = {
         "bing": ("li", "b_algo"),
         "duckduckgo": ("div", "result"),
-        "sogou": ("div", "vrwrap"),
     }
     tag, class_name = selectors[provider]
     return [
@@ -317,6 +331,10 @@ def _result_title(container: _HtmlNode, provider: str) -> tuple[str, str]:
                 title = child.text()
                 href = child.attrs.get("href", "")
                 if title and href:
+                    if provider == "sogou":
+                        data_url = child.attrs.get("data-url", "").strip()
+                        if data_url.startswith(("http://", "https://")):
+                            return title, data_url
                     return title, href
     if provider == "duckduckgo":
         for node in _walk(container):
@@ -332,7 +350,8 @@ def _result_snippet(container: _HtmlNode, provider: str) -> str:
         if node.tag == "p" or (
             provider == "duckduckgo" and "result__snippet" in classes
         ) or (
-            provider == "sogou" and classes.intersection({"str_info", "ft", "fb"})
+            provider == "sogou"
+            and classes.intersection({"space-txt", "str-text-info", "str_info", "text-layout", "fz-mid"})
         ):
             text = node.text()
             if text:
@@ -383,6 +402,8 @@ def _unwrap_result_url(url: str, provider: str) -> str:
         target = params["url"][0]
         if target.startswith(("http://", "https://")):
             return target
+    if provider == "sogou" and url.startswith("/"):
+        return f"https://www.sogou.com{url}"
     if provider == "bing" and params.get("u"):
         encoded = params["u"][0]
         if encoded.startswith("a1"):
@@ -736,15 +757,54 @@ def zhihu_item_from_api(item: dict[str, Any]) -> bool:
     return "zhihu" in providers or item.get("search_provider") == "zhihu"
 
 
+def compute_weibo_heat(num: Any, rank: Any = None) -> int:
+    heat_num = _as_int(num)
+    try:
+        heat_rank = int(rank or 50)
+    except (TypeError, ValueError):
+        heat_rank = 50
+    rank_score = round((51 - min(max(heat_rank, 1), 50)) / 50 * 40)
+    num_score = min(60, round(heat_num / 20000))
+    return min(100, rank_score + num_score)
+
+
+def _item_host(item: dict[str, Any]) -> str:
+    return (urlsplit(str(item.get("url") or "")).hostname or "").lower()
+
+
+def _is_weibo_item(item: dict[str, Any]) -> bool:
+    platform = str(item.get("platform") or "")
+    host = _item_host(item)
+    return platform == "weibo" or host.endswith("weibo.com") or host.endswith("weibo.cn")
+
+
+def _is_hackernews_item(item: dict[str, Any]) -> bool:
+    platform = str(item.get("platform") or "")
+    host = _item_host(item)
+    providers = item.get("discovered_by") or []
+    if isinstance(providers, str):
+        providers = [part.strip() for part in providers.split(",") if part.strip()]
+    return (
+        platform == "hackernews"
+        or host.endswith("ycombinator.com")
+        or item.get("search_provider") == "hackernews"
+        or "hackernews" in providers
+    )
+
+
 def platform_heat_floor(item: dict[str, Any]) -> int | None:
     if not uses_platform_metrics(item):
         return None
     platform = str(item.get("platform") or "")
-    host = (urlsplit(str(item.get("url") or "")).hostname or "").lower()
+    host = _item_host(item)
     if platform == "zhihu" or host.endswith("zhihu.com"):
         return ZHIHU_HEAT_MIN
     if platform == "bilibili" or host.endswith("bilibili.com"):
         return BILIBILI_HEAT_MIN
+    if _is_weibo_item(item):
+        return WEIBO_HEAT_MIN
+    if _is_hackernews_item(item):
+        return HACKERNEWS_HEAT_MIN
     return None
 
 
@@ -760,9 +820,13 @@ def uses_platform_metrics(item: dict[str, Any]) -> bool:
     host = (urlsplit(url).hostname or "").lower()
     platform = str(item.get("platform") or "")
     return (
-        platform in {"zhihu", "bilibili"}
+        platform in {"zhihu", "bilibili", "weibo", "hackernews"}
         or host.endswith("zhihu.com")
         or host.endswith("bilibili.com")
+        or host.endswith("weibo.com")
+        or host.endswith("weibo.cn")
+        or host.endswith("ycombinator.com")
+        or _is_hackernews_item(item)
     )
 
 
@@ -778,6 +842,11 @@ def apply_monitor_heat(item: dict[str, Any]) -> dict[str, Any]:
         item["url"] = url
         item["canonical_url"] = url
     if uses_platform_metrics(item):
+        if _is_weibo_item(item):
+            item["engagement_score"] = compute_weibo_heat(
+                item.get("like_count") or item.get("view_count"),
+                item.get("source_rank") or _best_source_rank(item),
+            )
         return item
     item["engagement_score"] = compute_official_heat(item)
     return item
@@ -852,6 +921,11 @@ def enrich_publisher_fields(item: dict[str, Any]) -> dict[str, Any]:
             str(item.get("source_kind") or ""),
         ),
     )
+    if _is_weibo_item(item):
+        item["engagement_score"] = compute_weibo_heat(
+            item.get("like_count") or item.get("view_count"),
+            item.get("source_rank") or _best_source_rank(item),
+        )
     if not item.get("discovered_by"):
         legacy_codes = _legacy_discovered_by_codes(item)
         search_code = item.get("search_provider")
@@ -1084,9 +1158,13 @@ def parse_search_results(provider: str, html: str, queries: list[str]) -> list[d
     seen_urls: set[str] = set()
     for source_rank, container in enumerate(_result_containers(parser.root, provider), start=1):
         title, raw_url = _result_title(container, provider)
-        url = _canonical_content_url(_unwrap_result_url(raw_url, provider))
+        if provider == "sogou" and "大家还在搜" in title:
+            continue
+        unwrapped = _unwrap_result_url(raw_url, provider)
+        pending_redirect = provider == "sogou" and _is_sogou_redirect_url(unwrapped)
+        url = unwrapped if pending_redirect else _canonical_content_url(unwrapped)
         source = _publisher(url, provider)
-        if not title or not source or url in seen_urls:
+        if not title or url in seen_urls or (not source and not pending_redirect):
             continue
         seen_urls.add(url)
         snippet = _result_snippet(container, provider)
@@ -1095,7 +1173,7 @@ def parse_search_results(provider: str, html: str, queries: list[str]) -> list[d
                 "title": title,
                 "content": snippet,
                 "url": url,
-                "source": source,
+                "source": source or "sogou.com",
                 "publishedAt": parse_published_at_from_text(f"{title} {snippet}"),
                 "engagement": 0,
                 "tags": queries,
@@ -1110,11 +1188,12 @@ def parse_search_results(provider: str, html: str, queries: list[str]) -> list[d
     return items
 
 
-async def _wait_for_search_slot(host: str) -> None:
+async def _wait_for_search_slot(host: str, min_interval: float | None = None) -> None:
+    interval = SEARCH_MIN_INTERVAL_SECONDS if min_interval is None else min_interval
     lock = _rate_limiter_locks.setdefault(host, asyncio.Lock())
     async with lock:
         now = asyncio.get_running_loop().time()
-        wait = SEARCH_MIN_INTERVAL_SECONDS - (now - _last_search_request.get(host, 0))
+        wait = interval - (now - _last_search_request.get(host, 0))
         if wait > 0:
             await asyncio.sleep(wait)
         _last_search_request[host] = asyncio.get_running_loop().time()
@@ -1397,7 +1476,15 @@ def _canonical_content_url(url: str) -> str:
         path = path.rstrip("/")
     if path == "/":
         path = ""
-    return urlunsplit(("https", host, path, "", ""))
+    keep_query = (
+        host == "mp.weixin.qq.com"
+        or (host.endswith("sogou.com") and path.startswith("/link"))
+        or (host.endswith("ycombinator.com") and path.rstrip("/") == "/item")
+        or (host.endswith("weibo.com") and (path.startswith("/weibo") or path.startswith("/search")))
+        or host.endswith("weibo.cn")
+    )
+    query = parsed.query if keep_query else ""
+    return urlunsplit(("https", host, path, query, ""))
 
 
 def _zhihu_openapi_headers() -> dict[str, str] | None:
@@ -1500,6 +1587,117 @@ async def _search_zhihu(queries: list[str]) -> dict[str, Any]:
     return {"ok": True, "source": "zhihu", "count": len(items), "items": items, "live": True}
 
 
+def _query_matches_text(text: str, queries: list[str]) -> bool:
+    blob = str(text or "").lower()
+    if not blob:
+        return False
+    for query in queries:
+        needle = str(query or "").strip().lower()
+        if needle and needle in blob:
+            return True
+    return False
+
+
+def _weibo_hot_items(rows: list[dict[str, Any]], queries: list[str]) -> list[dict[str, Any]]:
+    items = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("is_ad"):
+            continue
+        word = _clean_result_text(str(row.get("word") or row.get("note") or ""))
+        note = _clean_result_text(str(row.get("note") or word))
+        scheme = _clean_result_text(str(row.get("word_scheme") or word))
+        if not word or not _query_matches_text(f"{word} {note} {scheme}", queries):
+            continue
+        rank = _as_int(row.get("realpos") or row.get("rank")) or (len(items) + 1)
+        heat_num = _as_int(row.get("num"))
+        item = _platform_item(
+            title=word,
+            content=note or f"微博热搜：{word}",
+            url=f"https://s.weibo.com/weibo?q={quote(scheme or word)}",
+            source="weibo",
+            rank=rank,
+            metrics={"like_count": heat_num},
+        )
+        if item:
+            item["engagement_score"] = compute_weibo_heat(heat_num, rank)
+            items.append(item)
+        if len(items) >= 10:
+            break
+    return items
+
+
+def _hackernews_search_items(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    items = []
+    for rank, hit in enumerate(hits[:20], start=1):
+        if not isinstance(hit, dict):
+            continue
+        item_id = str(hit.get("objectID") or hit.get("story_id") or "").strip()
+        title = _clean_result_text(str(hit.get("title") or ""))
+        original = str(hit.get("url") or "").strip()
+        discussion = f"https://news.ycombinator.com/item?id={item_id}" if item_id else ""
+        url = discussion or original
+        content = _clean_result_text(str(hit.get("story_text") or ""))
+        if original and original not in content:
+            content = f"{content} {original}".strip() if content else original
+        item = _platform_item(
+            title=title,
+            content=content,
+            url=url,
+            source="hackernews",
+            rank=rank,
+            published_at=hit.get("created_at") or hit.get("created_at_i") or "",
+            metrics={
+                "like_count": _as_int(hit.get("points")),
+                "comment_count": _as_int(hit.get("num_comments")),
+            },
+        )
+        if item:
+            items.append(item)
+        if len(items) >= 10:
+            break
+    return items
+
+
+async def _search_weibo(queries: list[str]) -> dict[str, Any]:
+    headers = {**BROWSER_HEADERS, "Referer": "https://weibo.com/"}
+    try:
+        await _wait_for_search_slot("weibo.com")
+        async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, headers=headers) as client:
+            response = await client.get("https://weibo.com/ajax/side/hotSearch")
+            response.raise_for_status()
+            payload = response.json() or {}
+    except (httpx.HTTPError, OSError, ValueError) as exc:
+        return {"ok": False, "source": "weibo", "count": 0, "items": [], "error": f"微博热搜读取失败：{exc}"}
+    if int(payload.get("ok") or 0) != 1:
+        return {"ok": False, "source": "weibo", "count": 0, "items": [], "error": "微博热搜接口返回异常"}
+    rows = list(((payload.get("data") or {}).get("realtime") or []))
+    items = _weibo_hot_items(rows, queries)
+    return {"ok": True, "source": "weibo", "count": len(items), "items": items, "live": True}
+
+
+async def _search_hackernews(queries: list[str]) -> dict[str, Any]:
+    query = _first_query(queries)
+    cutoff = int(time.time()) - FRESHNESS_DAYS * 86400
+    try:
+        await _wait_for_search_slot("hn.algolia.com")
+        async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, headers=BROWSER_HEADERS) as client:
+            response = await client.get(
+                "https://hn.algolia.com/api/v1/search",
+                params={
+                    "query": query,
+                    "tags": "story",
+                    "hitsPerPage": 20,
+                    "numericFilters": f"created_at_i>{cutoff}",
+                },
+            )
+            response.raise_for_status()
+            hits = list((response.json() or {}).get("hits") or [])
+    except (httpx.HTTPError, OSError, ValueError) as exc:
+        return {"ok": False, "source": "hackernews", "count": 0, "items": [], "error": f"Hacker News 搜索失败：{exc}"}
+    items = _hackernews_search_items(hits)
+    return {"ok": True, "source": "hackernews", "count": len(items), "items": items, "live": True}
+
+
 async def _search_bing_news(query: str, queries: list[str]) -> list[dict[str, Any]]:
     await _wait_for_search_slot("www.bing.com")
     url = f"https://www.bing.com/news/search?q={quote_plus(query)}&format=rss"
@@ -1533,6 +1731,114 @@ async def _search_bing(queries: list[str]) -> dict[str, Any]:
     return {"ok": True, "source": "bing", "count": len(items), "items": items, "live": True}
 
 
+def _is_sogou_redirect_url(url: str) -> bool:
+    parsed = urlsplit(str(url or ""))
+    hostname = (parsed.hostname or "").lower()
+    return hostname.endswith("sogou.com") and parsed.path.startswith("/link")
+
+
+def _sogou_blocked(html: str, url: str = "") -> bool:
+    blob = f"{url}\n{html[:8000]}".lower()
+    return any(
+        marker in blob
+        for marker in (
+            "sogou.com/captcha",
+            "antispider",
+            "anti-captcha",
+            "此验证码用于确认",
+            "请输入验证码",
+        )
+    )
+
+
+def _sogou_in_cooldown() -> bool:
+    return time.time() < _sogou_blocked_until
+
+
+def _mark_sogou_blocked() -> None:
+    global _sogou_blocked_until
+    _sogou_blocked_until = time.time() + SOGOU_COOLDOWN_SECONDS
+
+
+async def _fetch_sogou_page(query: str) -> tuple[str, str]:
+    url = SEARCH_PROVIDERS["sogou"].format(query=quote_plus(query))
+    await _wait_for_search_slot("www.sogou.com", SOGOU_MIN_INTERVAL_SECONDS)
+    headers = {
+        **BROWSER_HEADERS,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Referer": "https://www.sogou.com/",
+    }
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, headers=headers) as client:
+        response = await client.get(url)
+        response.raise_for_status()
+        return response.text[:2_000_000], str(response.url)
+
+
+async def _resolve_sogou_redirects(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    pending = [item for item in items if _is_sogou_redirect_url(str(item.get("url") or ""))]
+    if not pending:
+        return items
+    headers = {
+        **BROWSER_HEADERS,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Referer": "https://www.sogou.com/",
+    }
+    resolved: list[dict[str, Any]] = []
+    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=headers) as client:
+        for item in items:
+            url = str(item.get("url") or "")
+            if not _is_sogou_redirect_url(url):
+                resolved.append(item)
+                continue
+            try:
+                await _wait_for_search_slot("www.sogou.com", SOGOU_MIN_INTERVAL_SECONDS)
+                response = await client.get(url)
+                final_url = _canonical_content_url(str(response.url))
+            except (httpx.HTTPError, OSError):
+                continue
+            source = _publisher(final_url, "sogou")
+            if not source:
+                continue
+            item["url"] = final_url
+            item["canonical_url"] = final_url
+            item["source"] = source
+            resolved.append(item)
+    return resolved
+
+
+async def _search_sogou(queries: list[str]) -> dict[str, Any]:
+    if _sogou_in_cooldown():
+        return {
+            "ok": False,
+            "source": "sogou",
+            "count": 0,
+            "items": [],
+            "error": "sogou 搜索失败：触发安全验证，冷却中",
+        }
+    query = _first_query(queries)
+    try:
+        html, final_url = await _fetch_sogou_page(query)
+    except (httpx.HTTPError, OSError) as exc:
+        return {
+            "ok": False,
+            "source": "sogou",
+            "count": 0,
+            "items": [],
+            "error": f"sogou 搜索失败：{exc}",
+        }
+    if _sogou_blocked(html, final_url):
+        _mark_sogou_blocked()
+        return {
+            "ok": False,
+            "source": "sogou",
+            "count": 0,
+            "items": [],
+            "error": "sogou 搜索失败：触发安全验证",
+        }
+    items = await _resolve_sogou_redirects(parse_search_results("sogou", html, queries))
+    return {"ok": True, "source": "sogou", "count": len(items), "items": items, "live": True}
+
+
 async def search_source(source: str, queries: list[str], fail: bool = False) -> dict[str, Any]:
     if source == "bilibili":
         if fail:
@@ -1546,6 +1852,18 @@ async def search_source(source: str, queries: list[str], fail: bool = False) -> 
         if fail:
             return {"ok": False, "source": source, "count": 0, "items": [], "error": f"{source} 源暂时超时"}
         return await _search_bing(queries)
+    if source == "sogou":
+        if fail:
+            return {"ok": False, "source": source, "count": 0, "items": [], "error": f"{source} 源暂时超时"}
+        return await _search_sogou(queries)
+    if source == "weibo":
+        if fail:
+            return {"ok": False, "source": source, "count": 0, "items": [], "error": f"{source} 源暂时超时"}
+        return await _search_weibo(queries)
+    if source == "hackernews":
+        if fail:
+            return {"ok": False, "source": source, "count": 0, "items": [], "error": f"{source} 源暂时超时"}
+        return await _search_hackernews(queries)
     if source not in SEARCH_PROVIDERS:
         return {"ok": False, "source": source, "count": 0, "items": [], "error": f"不支持的网页搜索来源：{source}"}
     if fail:

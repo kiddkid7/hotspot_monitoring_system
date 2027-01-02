@@ -65,22 +65,35 @@ class ParseSearchResultsTests(unittest.TestCase):
         self.assertEqual(items[0]["source"], "techcrunch.com")
         self.assertEqual(items[0]["content"], "行业观察摘要")
 
-    def test_parses_sogou_result_and_skips_opaque_redirects(self):
+    def test_parses_sogou_result_and_keeps_redirect_links(self):
         html = """
         <div class="vrwrap">
-          <h3><a href="https://www.bilibili.com/video/BV123">大模型行业观察</a></h3>
-          <p class="str_info">来自发布方的搜索结果摘要</p>
+          <h3 class="vr-title">
+            <a href="/link?url=opaque" data-url="https://www.bilibili.com/video/BV123">大模型行业观察</a>
+          </h3>
+          <div class="space-txt">来自发布方的搜索结果摘要 2026年12月31日</div>
         </div>
-        <div class="vrwrap">
-          <h3><a href="https://www.sogou.com/link?url=opaque">站内跳转</a></h3>
+        <div class="rb">
+          <h3><a href="/link?url=weixin-token">微信热点</a></h3>
+          <p class="str-text-info">公众号摘要说明了事件进展。</p>
+        </div>
+        <div class="rb">
+          <h3><a href="https://www.sogou.com/web?query=related">相关搜索</a></h3>
+        </div>
+        <div class="rb">
+          <h3><a href="https://deepseek.com/news">大家还在搜</a></h3>
         </div>
         """
 
         items = tools.parse_search_results("sogou", html, ["大模型"])
 
-        self.assertEqual(len(items), 1)
+        self.assertEqual(len(items), 2)
         self.assertEqual(items[0]["source"], "bilibili.com")
-        self.assertEqual(items[0]["content"], "来自发布方的搜索结果摘要")
+        self.assertEqual(items[0]["url"], "https://bilibili.com/video/BV123")
+        self.assertIn("来自发布方的搜索结果摘要", items[0]["content"])
+        self.assertEqual(items[0]["publishedAt"], "2026-12-31 00:00:00")
+        self.assertEqual(items[1]["url"], "https://www.sogou.com/link?url=weixin-token")
+        self.assertEqual(items[1]["search_provider"], "sogou")
 
     def test_extracts_article_paragraphs_and_description_fallback(self):
         body = "Anthropic 发布了新版本，并说明了这次更新带来的具体变化。" * 2
@@ -170,6 +183,16 @@ class ParseSearchResultsTests(unittest.TestCase):
         }
         self.assertEqual(tools.source_channel_codes(item), ["bing", "sogou", "x"])
         self.assertEqual(tools.source_channel_labels(item), ["Bing", "搜狗", "X / Twitter"])
+        self.assertEqual(
+            tools.source_channel_labels(
+                {
+                    "url": "https://twitter.com/example/status/1",
+                    "source": "twitter.com",
+                    "discovered_by": ["sogou"],
+                }
+            ),
+            ["搜狗", "X / Twitter"],
+        )
         self.assertEqual(
             tools.source_channel_codes({"url": "https://fly.io/blog/article", "source": "fly.io"}),
             ["media"],
@@ -412,6 +435,15 @@ class ParseSearchResultsTests(unittest.TestCase):
                     "publishedAt": "2026-12-01 10:00:00",
                 },
                 {
+                    "title": "排名靠后的官网文档",
+                    "content": "接口文档说明了调用方式。",
+                    "url": "https://api-docs.deepseek.com/zh-cn/guides/chat",
+                    "source_kind": "official",
+                    "source_rank": 4,
+                    "search_provider": "sogou",
+                    "discovered_by": ["sogou"],
+                },
+                {
                     "title": "低热度官网转载",
                     "content": "排名靠后的旧入口。",
                     "url": "https://example.com/low-heat",
@@ -457,6 +489,19 @@ class ParseSearchResultsTests(unittest.TestCase):
                     "view_count": 4000,
                 },
                 {
+                    "title": "刚发布的哔哩哔哩视频",
+                    "content": "近几天发布，已有少量互动。",
+                    "url": "https://www.bilibili.com/video/BV1zz411c7mD",
+                    "source_kind": "platform",
+                    "platform": "bilibili",
+                    "search_provider": "bilibili",
+                    "discovered_by": ["bilibili"],
+                    "publishedAt": "2026-12-31 18:00:00",
+                    "engagement_score": 12,
+                    "view_count": 40,
+                    "like_count": 4,
+                },
+                {
                     "title": "冷门哔哩哔哩视频",
                     "content": "几乎没有播放。",
                     "url": "https://www.bilibili.com/video/BV1yy411c7mD",
@@ -482,8 +527,10 @@ class ParseSearchResultsTests(unittest.TestCase):
 
         titles = [item["title"] for item in items]
         self.assertIn("OpenAI 发布新模型", titles)
+        self.assertIn("排名靠后的官网文档", titles)
         self.assertIn("知乎讨论智能体", titles)
         self.assertIn("热门哔哩哔哩视频", titles)
+        self.assertIn("刚发布的哔哩哔哩视频", titles)
         self.assertNotIn("低热度知乎回答", titles)
         self.assertNotIn("冷门哔哩哔哩视频", titles)
         self.assertNotIn("Bing 找到的知乎文章", titles)
@@ -492,6 +539,134 @@ class ParseSearchResultsTests(unittest.TestCase):
         self.assertNotIn("低热度官网转载", titles)
         official = next(item for item in items if item["title"] == "OpenAI 发布新模型")
         self.assertGreaterEqual(official["engagement_score"], tools.OFFICIAL_HEAT_MIN)
+
+    def test_canonical_url_keeps_hackernews_and_weibo_query(self):
+        self.assertEqual(
+            tools._canonical_content_url("https://news.ycombinator.com/item?id=42"),
+            "https://news.ycombinator.com/item?id=42",
+        )
+        self.assertEqual(
+            tools._canonical_content_url("https://s.weibo.com/weibo?q=DeepSeek"),
+            "https://s.weibo.com/weibo?q=DeepSeek",
+        )
+
+    def test_weibo_hot_items_match_keywords_and_scale_heat(self):
+        items = tools._weibo_hot_items(
+            [
+                {"word": "无关娱乐话题", "note": "无关娱乐话题", "num": 900000, "realpos": 1},
+                {
+                    "word": "DeepSeek 发布新模型",
+                    "note": "DeepSeek 发布新模型",
+                    "word_scheme": "#DeepSeek 发布新模型#",
+                    "num": 800000,
+                    "realpos": 2,
+                },
+                {"word": "广告位", "note": "DeepSeek 广告", "num": 100, "realpos": 3, "is_ad": True},
+            ],
+            ["DeepSeek", "深度求索"],
+        )
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["title"], "DeepSeek 发布新模型")
+        self.assertIn("s.weibo.com/weibo?q=", items[0]["url"])
+        self.assertEqual(items[0]["like_count"], 800000)
+        self.assertEqual(items[0]["search_provider"], "weibo")
+        self.assertGreaterEqual(items[0]["engagement_score"], tools.WEIBO_HEAT_MIN)
+        self.assertLessEqual(items[0]["engagement_score"], 100)
+
+    def test_hackernews_items_keep_discussion_url_and_metrics(self):
+        items = tools._hackernews_search_items(
+            [
+                {
+                    "title": "DeepSeek releases a new model",
+                    "url": "https://api-docs.deepseek.com/news",
+                    "objectID": "4242",
+                    "points": 128,
+                    "num_comments": 36,
+                    "created_at": "2026-12-31T08:00:00Z",
+                    "story_text": "",
+                },
+                {
+                    "title": "Ask HN: How do you monitor AI news?",
+                    "url": None,
+                    "objectID": "4243",
+                    "points": 12,
+                    "num_comments": 4,
+                    "created_at": "2026-12-31T09:00:00Z",
+                },
+            ]
+        )
+
+        self.assertEqual(items[0]["url"], "https://news.ycombinator.com/item?id=4242")
+        self.assertEqual(items[0]["like_count"], 128)
+        self.assertEqual(items[0]["comment_count"], 36)
+        self.assertGreater(items[0]["engagement_score"], 0)
+        self.assertTrue(items[0]["published_at"])
+        self.assertIn("https://api-docs.deepseek.com/news", items[0]["content"])
+        self.assertEqual(items[1]["url"], "https://news.ycombinator.com/item?id=4243")
+
+    def test_select_monitor_items_keeps_hot_weibo_and_hackernews(self):
+        items = tools.select_monitor_items(
+            [
+                {
+                    "title": "微博热搜 DeepSeek",
+                    "content": "微博热搜讨论 DeepSeek。",
+                    "url": "https://s.weibo.com/weibo?q=DeepSeek",
+                    "source_kind": "platform",
+                    "platform": "weibo",
+                    "search_provider": "weibo",
+                    "discovered_by": ["weibo"],
+                    "source_rank": 2,
+                    "like_count": 800000,
+                },
+                {
+                    "title": "冷门微博话题",
+                    "content": "几乎没有热度。",
+                    "url": "https://s.weibo.com/weibo?q=cold",
+                    "source_kind": "platform",
+                    "platform": "weibo",
+                    "search_provider": "weibo",
+                    "discovered_by": ["weibo"],
+                    "source_rank": 50,
+                    "like_count": 100,
+                },
+                {
+                    "title": "HN 热议 DeepSeek",
+                    "content": "Hacker News 讨论。",
+                    "url": "https://news.ycombinator.com/item?id=99",
+                    "source_kind": "platform",
+                    "platform": "hackernews",
+                    "search_provider": "hackernews",
+                    "discovered_by": ["hackernews"],
+                    "publishedAt": "2026-12-31 08:00:00",
+                    "like_count": 80,
+                    "comment_count": 20,
+                    "engagement_score": 120,
+                },
+                {
+                    "title": "HN 低热度帖",
+                    "content": "几乎没有互动。",
+                    "url": "https://news.ycombinator.com/item?id=100",
+                    "source_kind": "platform",
+                    "platform": "hackernews",
+                    "search_provider": "hackernews",
+                    "discovered_by": ["hackernews"],
+                    "publishedAt": "2026-12-31 08:00:00",
+                    "like_count": 2,
+                    "comment_count": 0,
+                    "engagement_score": 2,
+                },
+            ]
+        )
+
+        titles = [item["title"] for item in items]
+        self.assertIn("微博热搜 DeepSeek", titles)
+        self.assertIn("HN 热议 DeepSeek", titles)
+        self.assertNotIn("冷门微博话题", titles)
+        self.assertNotIn("HN 低热度帖", titles)
+        weibo = next(item for item in items if item["title"] == "微博热搜 DeepSeek")
+        self.assertLessEqual(weibo["engagement_score"], 100)
+        self.assertIn("q=DeepSeek", weibo["url"])
 
     def test_drop_seen_hotspots_skips_canonical_duplicates(self):
         kept = tools.drop_seen_hotspots(
@@ -550,6 +725,57 @@ class SearchSourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["items"], [])
         self.assertIn("upstream unavailable", result["error"])
 
+    async def test_sogou_redirect_is_resolved_to_publisher_url(self):
+        html = """
+        <div class="rb">
+          <h3><a href="/link?url=token">DeepSeek 新模型发布</a></h3>
+          <p>介绍模型能力与开源计划。</p>
+        </div>
+        """
+
+        class FakeResponse:
+            url = "https://deepseek.com/news"
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return False
+
+            async def get(self, _url):
+                return FakeResponse()
+
+        tools._sogou_blocked_until = 0
+        with patch(
+            "app.tools._fetch_sogou_page",
+            new_callable=AsyncMock,
+            return_value=(html, "https://www.sogou.com/web?query=DeepSeek"),
+        ), patch("app.tools.httpx.AsyncClient", return_value=FakeClient()), patch(
+            "app.tools._wait_for_search_slot", new_callable=AsyncMock
+        ):
+            result = await tools.search_source("sogou", ["DeepSeek"])
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["items"][0]["url"], "https://deepseek.com/news")
+        self.assertEqual(result["items"][0]["source"], "deepseek.com")
+
+    async def test_sogou_captcha_is_reported_as_source_failure(self):
+        html = "<html><head><title>搜狗搜索</title></head><body>此验证码用于确认这些请求是您的正常行为而不是自动程序发出的</body></html>"
+        tools._sogou_blocked_until = 0
+        with patch(
+            "app.tools._fetch_sogou_page",
+            new_callable=AsyncMock,
+            return_value=(html, "https://www.sogou.com/captcha/?m=1"),
+        ):
+            result = await tools.search_source("sogou", ["DeepSeek"])
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["items"], [])
+        self.assertIn("安全验证", result["error"])
+        tools._sogou_blocked_until = 0
+
     async def test_waits_before_reusing_a_search_engine(self):
         host = "rate-limit-test.example"
         loop = asyncio.get_running_loop()
@@ -567,6 +793,84 @@ class SearchSourceTests(unittest.IsolatedAsyncioTestCase):
         )
         tools._last_search_request.pop(host, None)
         tools._rate_limiter_locks.pop(host, None)
+
+    async def test_weibo_hot_search_filters_by_keyword(self):
+        payload = {
+            "ok": 1,
+            "data": {
+                "realtime": [
+                    {"word": "无关娱乐话题", "note": "无关娱乐话题", "num": 900000, "realpos": 1},
+                    {"word": "DeepSeek 上热搜", "note": "DeepSeek 上热搜", "num": 500000, "realpos": 4},
+                ]
+            },
+        }
+
+        class FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return payload
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return False
+
+            async def get(self, _url):
+                return FakeResponse()
+
+        with patch("app.tools.httpx.AsyncClient", return_value=FakeClient()), patch(
+            "app.tools._wait_for_search_slot", new_callable=AsyncMock
+        ):
+            result = await tools.search_source("weibo", ["DeepSeek"])
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["items"][0]["title"], "DeepSeek 上热搜")
+
+    async def test_hackernews_search_uses_algolia_hits(self):
+        payload = {
+            "hits": [
+                {
+                    "title": "DeepSeek on Hacker News",
+                    "url": "https://example.com/deepseek",
+                    "objectID": "77",
+                    "points": 64,
+                    "num_comments": 10,
+                    "created_at": "2026-12-31T10:00:00Z",
+                }
+            ]
+        }
+
+        class FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return payload
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return False
+
+            async def get(self, _url, params=None):
+                return FakeResponse()
+
+        with patch("app.tools.httpx.AsyncClient", return_value=FakeClient()), patch(
+            "app.tools._wait_for_search_slot", new_callable=AsyncMock
+        ):
+            result = await tools.search_source("hackernews", ["DeepSeek"])
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["items"][0]["url"], "https://news.ycombinator.com/item?id=77")
+        self.assertEqual(result["items"][0]["like_count"], 64)
 
 
 if __name__ == "__main__":

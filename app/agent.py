@@ -20,7 +20,7 @@ from .tools import (
 Emit = Callable[[dict[str, Any]], Awaitable[None]]
 logger = get_logger()
 
-SOURCE_PLAN = ["bing", "sogou", "zhihu", "bilibili"]
+SOURCE_PLAN = ["bing", "sogou", "zhihu", "bilibili", "weibo", "hackernews"]
 KNOWN_TOPICS = [
     "DeepSeek",
     "深度求索",

@@ -83,6 +83,7 @@ const TRUSTED_PUBLISHER_DOMAINS = new Set([
 const CHANNEL_LABELS = {
   bing: "Bing",
   duckduckgo: "DuckDuckGo",
+  baidu: "百度",
   sogou: "搜狗",
   media: "媒体监测抓取",
   x: "X / Twitter",
@@ -113,6 +114,7 @@ const DIRECT_CHANNEL_DOMAINS = [
 const SEARCH_CHANNEL_HOSTS = [
   ["bing.com", "bing"],
   ["duckduckgo.com", "duckduckgo"],
+  ["baidu.com", "baidu"],
   ["sogou.com", "sogou"],
 ];
 
@@ -159,7 +161,7 @@ function sourceChannels(item) {
   return [...new Set(sourceCodes)];
 }
 
-const SEARCH_CHANNEL_CODES = new Set(["bing", "duckduckgo", "sogou"]);
+const SEARCH_CHANNEL_CODES = new Set(["bing", "duckduckgo", "baidu", "sogou"]);
 
 function discoveryChannels(item) {
   return sourceChannels(item).filter((code) => SEARCH_CHANNEL_CODES.has(code));

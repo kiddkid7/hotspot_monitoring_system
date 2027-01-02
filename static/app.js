@@ -71,7 +71,7 @@ const TRUSTED_PUBLISHER_DOMAINS = new Set([
 ]);
 
 const CHANNEL_LABELS = {
-  bing: "Bing", duckduckgo: "DuckDuckGo", sogou: "搜狗", media: "媒体监测抓取",
+  bing: "Bing", duckduckgo: "DuckDuckGo", baidu: "百度", sogou: "搜狗", media: "媒体监测抓取",
   x: "X / Twitter", bilibili: "哔哩哔哩", reddit: "Reddit", youtube: "YouTube",
   zhihu: "知乎", weibo: "微博", douyin: "抖音", github: "GitHub",
   hackernews: "Hacker News", custom_url: "指定网址",
@@ -82,7 +82,7 @@ const DIRECT_CHANNEL_DOMAINS = [
   ["zhihu.com", "zhihu"], ["weibo.com", "weibo"], ["douyin.com", "douyin"],
   ["github.com", "github"], ["ycombinator.com", "hackernews"],
 ];
-const SEARCH_CHANNEL_HOSTS = [["bing.com", "bing"], ["duckduckgo.com", "duckduckgo"], ["sogou.com", "sogou"]];
+const SEARCH_CHANNEL_HOSTS = [["bing.com", "bing"], ["duckduckgo.com", "duckduckgo"], ["baidu.com", "baidu"], ["sogou.com", "sogou"]];
 
 function channelForHostname(hostname) {
   const normalizedHost = hostname.toLowerCase().replace(/^www\./, "");
