@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, scheduler, store
+from . import auth, scheduler, store, trends
 from .agent import run_session
 from .logutil import get_logger, setup_logging
 from .notify import send_email
@@ -312,6 +312,18 @@ def put_my_settings(body: UserSettingsRequest, request: Request) -> dict:
     if any(payload.get(key) is not None for key in schedule_fields):
         scheduler.refresh_user_next_run(user["id"])
     return store.public_user_settings(user["id"])
+
+
+@app.get("/api/trends")
+def recent_trends(request: Request) -> dict:
+    user = auth.require_user(request)
+    items = store.list_trends(user["id"])
+    return {
+        "items": trends.ranked_alerts(items),
+        "observations": [item for item in items if item["history"][-1]["status"] != "rising"],
+        "rules": trends.rules(),
+        "examples": trends.ranked_alerts(trends.examples()),
+    }
 
 
 @app.get("/api/overview")

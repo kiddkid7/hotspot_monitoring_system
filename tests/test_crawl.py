@@ -55,6 +55,7 @@ class RunUserCrawlTests(unittest.IsolatedAsyncioTestCase):
             patch("app.crawl.generate_report", return_value=report),
             patch("app.crawl.store.save_report"),
             patch("app.crawl.store.save_hotspots") as save_hotspots,
+            patch("app.crawl.track_trends", new=AsyncMock(return_value=0)),
             patch("app.crawl.notify_hotspots", return_value=None),
             patch("app.crawl.store.finish_crawl_job", return_value={"id": 21, "status": "done"}),
         ):

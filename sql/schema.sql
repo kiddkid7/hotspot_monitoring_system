@@ -95,6 +95,22 @@ CREATE TABLE IF NOT EXISTS crawl_jobs (
   CONSTRAINT fk_crawl_jobs_user FOREIGN KEY (user_id) REFERENCES users (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
+CREATE TABLE IF NOT EXISTS hotspot_trends (
+  user_id BIGINT UNSIGNED NOT NULL,
+  url VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  job_id BIGINT UNSIGNED NOT NULL,
+  topic VARCHAR(80) NOT NULL,
+  title VARCHAR(255) NOT NULL,
+  platform VARCHAR(20) NOT NULL,
+  observed_at DATETIME NOT NULL,
+  last_found_at DATETIME NOT NULL,
+  history JSON NOT NULL,
+  PRIMARY KEY (user_id, url),
+  KEY idx_trend_recent (user_id, observed_at),
+  CONSTRAINT fk_trend_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+  CONSTRAINT fk_trend_job FOREIGN KEY (job_id) REFERENCES crawl_jobs (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
 CREATE TABLE IF NOT EXISTS sessions (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   user_id BIGINT UNSIGNED NOT NULL,

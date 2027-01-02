@@ -12,7 +12,7 @@ import {
   PencilSimple,
   Plus,
   SignOut,
-  Target,
+  TrendUp,
   Trash,
   User,
   Warning,
@@ -21,6 +21,7 @@ import { BentoGrid } from "@/components/ui/bento-grid";
 import { Card, CardDescription, CardTitle } from "@/components/ui/card-hover-effect";
 import { Spotlight } from "@/components/ui/spotlight";
 import { Avatar } from "@/components/Avatar";
+import TrendMonitor from "@/components/TrendMonitor";
 import { Field, PageHead, Shell, StatCard, buttonClass, ghostButtonClass, inputClass } from "@/components/Shell";
 import { apiFetch, apiJson } from "@/lib/api";
 import {
@@ -315,7 +316,30 @@ function DiscoveryHero({ latestHotspot, topics, canBrowseFeed, loading, onOpenTa
   );
 }
 
+function useTrends() {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    async function load() {
+      try {
+        const result = await apiJson("/api/trends", { signal: controller.signal });
+        setData(result);
+        setError(false);
+      } catch {
+        if (!controller.signal.aborted) setError(true);
+      }
+    }
+    load();
+    const timer = setInterval(load, 60000);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [retry]);
+  return { data, error, reload: () => setRetry(n => n + 1) };
+}
+
 function ReportsView({ briefings, topics, loading, onOpenTasks }) {
+  const trends = useTrends();
   const [sortKey, setSortKey] = useState("time");
   const [topicFilter, setTopicFilter] = useState("");
   const [sourceKindFilter, setSourceKindFilter] = useState("");
@@ -399,25 +423,16 @@ function ReportsView({ briefings, topics, loading, onOpenTasks }) {
     setSourceFilter("");
   }
 
-  if (!briefings.length) {
-    return (
-      <section>
-        <PageHead title="热点发现" description="近 7 天热点汇总在主题热点流中，可按关键词、平台、重要程度和发现时间筛选。" />
-        <DiscoveryHero latestHotspot={latestHotspot} topics={topics} canBrowseFeed={false} loading={loading} onOpenTasks={onOpenTasks} />
-      </section>
-    );
-  }
-
-  return (
-    <section>
-      <PageHead title="热点发现" description="近 7 天热点汇总在主题热点流中，可按关键词、平台、重要程度和发现时间筛选。" />
-      <DiscoveryHero latestHotspot={latestHotspot} topics={topics} canBrowseFeed onOpenTasks={onOpenTasks} />
-      <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+  const discovery = (
+    <>
+      <PageHead title="热点发现" description="关注正在升温的讨论，按关键词、平台、重要程度和发现时间筛选近 7 天热点。" />
+      <DiscoveryHero latestHotspot={latestHotspot} topics={topics} canBrowseFeed={briefings.length > 0} loading={loading} onOpenTasks={onOpenTasks} />
+      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         {[
           { label: "近7天热点", value: allHotspots.length, icon: <Lightning size={18} />, tone: "text-blue-700" },
           { label: "今日新增", value: todayCount, icon: <Clock size={18} />, tone: "text-sky-600" },
           { label: "紧急热点", value: urgentCount, icon: <Warning size={18} />, tone: "text-red-600" },
-          { label: "监测主题", value: briefings.length, icon: <Target size={18} />, tone: "text-emerald-600" },
+          { label: "升温预警", value: trends.data?.items.length ?? "—", icon: <TrendUp size={18} />, tone: "text-orange-700" },
         ].map((item) => (
           <div key={item.label} className="rounded-2xl border border-blue-100 bg-white p-4 shadow-sm">
             <div className={`mb-3 flex items-center gap-2 text-sm ${item.tone}`}>
@@ -429,6 +444,15 @@ function ReportsView({ briefings, topics, loading, onOpenTasks }) {
         ))}
       </div>
 
+      <TrendMonitor trends={trends} />
+    </>
+  );
+
+  if (!briefings.length) return <section>{discovery}</section>;
+
+  return (
+    <section>
+      {discovery}
       {currentBriefing && (
         <article className="mb-4 rounded-2xl border border-blue-100 bg-white p-5">
           <p className="text-xs tracking-wide text-blue-700">主题热点简报</p>

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+from datetime import datetime, timedelta
 from typing import Any
 
 from . import store
@@ -7,12 +9,14 @@ from .agent import SOURCE_PLAN, _summarize_hotspots
 from .logutil import get_logger, log_items
 from .notify import notify_hotspots
 from .tools import (
+    FRESHNESS_DAYS,
     analyze_hotspots,
     drop_seen_hotspots,
     enrich_hotspot_engagement,
     expand_query,
     generate_report,
     merge_search_items,
+    published_datetime,
     search_source,
     select_monitor_items,
 )
@@ -35,6 +39,46 @@ def _merge_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return merge_search_items(items)
 
 
+def trend_candidates(keyword: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    cutoff = datetime.now() - timedelta(days=FRESHNESS_DAYS)
+    candidates = []
+    for item in items:
+        if "comment_sample" not in item or not re.fullmatch(
+            r"https://(?:www\.bilibili\.com/video/BV[A-Za-z0-9]{10}|news\.ycombinator\.com/item\?id=[0-9]{1,20})",
+            item.get("url", ""),
+        ):
+            continue
+        published = published_datetime(item)
+        if published and published < cutoff:
+            continue
+        # The short topic "AI" must not trigger alerts for e.g. "airstrikes".
+        if keyword.lower() == "ai" and not re.search(
+            r"(?<![a-z])ai(?![a-z])|openai|人工智能", f"{item['title']} {item.get('content', '')}", re.I
+        ):
+            continue
+        candidates.append(dict(item, topic=keyword))
+    return [item for item in analyze_hotspots(keyword, candidates)["items"] if item["keyword_mentioned"]]
+
+
+async def track_trends(user_id: int, job_id: int, keywords: list[str], samples: dict,
+                       settings: dict[str, str]) -> int:
+    missing = store.trend_rechecks(user_id, keywords, set(samples))
+    if missing:
+        await enrich_hotspot_engagement(missing)
+        samples.update({item["url"]: item for item in missing if "comment_sample" in item})
+    alerts = store.save_trends(user_id, job_id, samples)
+    if alerts and settings.get("notify_enabled") == "true" and settings.get("notify_min_importance") != "urgent":
+        body = "\n\n".join(
+            f"{a['title']}\n评论增速 {a['rate']:.1f} 条/小时，历史基线 {a['baseline']:.1f} 条/小时\n{a['url']}"
+            for a in alerts
+        )
+        store.create_notification(
+            title=f"升温预警：{len(alerts)} 条讨论加速", content=body,
+            channel="inbox", status="unread", user_id=user_id,
+        )
+    return len(alerts)
+
+
 async def crawl_keyword(keyword: str) -> dict[str, Any]:
     queries = expand_query(keyword)["queries"]
     logger.info("[抓取] 主题=%s  检索词=%s", keyword, "、".join(queries[:4]))
@@ -53,6 +97,7 @@ async def crawl_keyword(keyword: str) -> dict[str, Any]:
             logger.info("[抓取] %s / %s 失败：%s", keyword, source, result.get("error") or "未知错误")
     merged = _merge_items(collected)
     await enrich_hotspot_engagement(merged)
+    samples = trend_candidates(keyword, merged)
     monitored = select_monitor_items(merged)
     logger.info("[抓取] %s 新鲜度/热度筛选后  %s -> %s", keyword, len(merged), len(monitored))
     analysis = analyze_hotspots(keyword, monitored)
@@ -61,6 +106,7 @@ async def crawl_keyword(keyword: str) -> dict[str, Any]:
         "keyword": keyword,
         "used_sources": used_sources,
         "failed_sources": failed_sources,
+        "samples": samples,
         "items": analysis["items"],
     }
 
@@ -82,11 +128,14 @@ async def run_user_crawl(user: dict[str, Any], trigger_type: str = "schedule") -
         seen_urls = store.seen_hotspot_urls(user_id)
         all_items: list[dict[str, Any]] = []
         notifications: list[dict[str, Any]] = []
+        samples = {}
         for keyword in keywords:
             session_id = store.create_session(f"定时抓取 {keyword}", user_id)
             session_ids.append(session_id)
             store.update_session(session_id, intent="schedule", keyword=keyword)
             result = await crawl_keyword(keyword)
+            for sample in result.get("samples", []):
+                samples[sample["url"]] = sample
             items = result["items"]
             report_items = drop_seen_hotspots(items, seen_urls)
             skipped = len(items) - len(report_items)
@@ -128,6 +177,13 @@ async def run_user_crawl(user: dict[str, Any], trigger_type: str = "schedule") -
 
         display_name = user.get("display_name") or user.get("username") or str(user_id)
         message = f"{display_name}：完成 {len(keywords)} 个主题抓取，保留 {len(all_items)} 条热点"
+        try:
+            alert_count = await track_trends(user_id, job["id"], keywords, samples, settings)
+            if alert_count:
+                message += f"，新增 {alert_count} 条升温预警"
+        except Exception:
+            logger.exception("[抓取] 升温监测失败，保留本轮常规简报")
+            message += "，升温监测失败"
         if notifications:
             message += f"，生成 {len(notifications)} 条主题通知"
         finished = store.finish_crawl_job(job["id"], "done", len(all_items), message)

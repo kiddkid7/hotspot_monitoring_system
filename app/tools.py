@@ -1030,6 +1030,14 @@ def _parse_zhihu_metrics(html: str) -> dict[str, int]:
     return metrics
 
 
+def _record_comment_sample(item: dict[str, Any], value: Any) -> None:
+    # Parsed text and the default 0 in comment_count are not observations.
+    if value is not None and str(value).isascii() and str(value).isdigit():
+        item["comment_sample"] = {
+            "count": int(value), "time": datetime.now().isoformat(timespec="seconds"),
+        }
+
+
 async def enrich_hotspot_engagement(items: list[dict[str, Any]]) -> None:
     hn_targets: list[tuple[int, str]] = []
     bili_targets: list[tuple[int, str]] = []
@@ -1044,7 +1052,7 @@ async def enrich_hotspot_engagement(items: list[dict[str, Any]]) -> None:
             hn_targets.append((index, hn_id))
             continue
         bvid = _bilibili_bvid(url)
-        if bvid and int(item.get("engagement_score") or 0) <= 0:
+        if bvid and (int(item.get("engagement_score") or 0) <= 0 or item.get("recheck")):
             bili_targets.append((index, bvid))
             continue
         hostname = _publisher_hostname_from_item(item)
@@ -1059,6 +1067,7 @@ async def enrich_hotspot_engagement(items: list[dict[str, Any]]) -> None:
                 payload = response.json() or {}
             except Exception:
                 continue
+            _record_comment_sample(items[index], payload.get("descendants"))
             _apply_metrics(
                 items[index],
                 {
@@ -1080,6 +1089,7 @@ async def enrich_hotspot_engagement(items: list[dict[str, Any]]) -> None:
                 stat = ((payload.get("data") or {}).get("stat") or {})
             except Exception:
                 continue
+            _record_comment_sample(items[index], stat.get("reply"))
             _apply_metrics(
                 items[index],
                 {
@@ -1369,6 +1379,7 @@ def _bilibili_search_items(videos: list[dict[str, Any]]) -> list[dict[str, Any]]
             },
         )
         if item:
+            _record_comment_sample(item, video.get("review"))
             items.append(item)
     return items
 
@@ -1652,6 +1663,7 @@ def _hackernews_search_items(hits: list[dict[str, Any]]) -> list[dict[str, Any]]
             },
         )
         if item:
+            _record_comment_sample(item, hit.get("num_comments"))
             items.append(item)
         if len(items) >= 10:
             break
@@ -1918,6 +1930,8 @@ def merge_search_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             }
             continue
         current = merged[key]
+        if "comment_sample" in item:
+            current["comment_sample"] = item["comment_sample"]
         providers = list(dict.fromkeys(current.get("discovered_by", []) + item.get("discovered_by", [])))
         ranks = current.setdefault("source_ranks", {})
         for source, rank in item_ranks.items():

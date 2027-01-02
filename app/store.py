@@ -1011,6 +1011,77 @@ def list_memories() -> list[dict[str, Any]]:
     return query("SELECT * FROM memories ORDER BY id DESC")
 
 
+def trend_rechecks(user_id: int, topics: list[str], observed: set[str]) -> list[dict[str, Any]]:
+    # Only revisit recent search hits, never keep a URL alive through rechecks alone.
+    rows = query(
+        """SELECT url, title, topic, platform FROM hotspot_trends
+           WHERE user_id = ? AND last_found_at >= ? ORDER BY last_found_at DESC""",
+        (user_id, datetime.now() - timedelta(days=1)),
+    )
+    return [dict(row, recheck=True) for row in rows
+            if row["topic"] in topics and row["url"] not in observed][:3]
+
+
+def save_trends(user_id: int, job_id: int, samples: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    from .trends import observe
+
+    alerts = []
+    with _lock:
+        conn = connect()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "DELETE FROM hotspot_trends WHERE user_id = %s AND observed_at < %s",
+                    (user_id, datetime.now() - timedelta(days=7)),
+                )
+                for url, item in sorted(samples.items()):
+                    cursor.execute(
+                        """SELECT history, job_id, last_found_at FROM hotspot_trends
+                           WHERE user_id = %s AND url = %s FOR UPDATE""",
+                        (user_id, url),
+                    )
+                    prev = cursor.fetchone()
+                    if prev and prev["job_id"] == job_id:
+                        continue
+                    sample = item["comment_sample"]
+                    at = datetime.fromisoformat(sample["time"])
+                    history = json.loads(prev["history"]) if prev else []
+                    updated = observe(history, at, sample["count"])
+                    if updated is history:
+                        continue
+                    found = prev["last_found_at"] if prev and item.get("recheck") else at
+                    cursor.execute(
+                        """INSERT INTO hotspot_trends
+                           (user_id, url, job_id, topic, title, platform, observed_at, last_found_at, history)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                           ON DUPLICATE KEY UPDATE job_id=VALUES(job_id), topic=VALUES(topic),
+                             title=VALUES(title), observed_at=VALUES(observed_at),
+                             last_found_at=VALUES(last_found_at), history=VALUES(history)""",
+                        (user_id, url, job_id, item["topic"][:80], item["title"][:255],
+                         item["platform"], at, found, json.dumps(updated)),
+                    )
+                    if updated[-1]["status"] == "rising" and history[-1]["status"] != "rising":
+                        alerts.append({"title": item["title"], "url": url, **updated[-1]})
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    return alerts
+
+
+def list_trends(user_id: int) -> list[dict[str, Any]]:
+    # Apply the preview limit only to non-alerting observations, never to the leaderboard.
+    recent = """SELECT topic, title, url, platform, history FROM hotspot_trends
+                WHERE user_id = ? AND observed_at >= ? AND history->>'$[last].status'"""
+    params = (user_id, datetime.now() - timedelta(hours=36))
+    with _lock:
+        rows = query(recent + " = 'rising' ORDER BY observed_at DESC, url", params)
+        rows.extend(query(recent + " <> 'rising' ORDER BY observed_at DESC, url LIMIT 30", params))
+    for row in rows:
+        row["history"] = json.loads(row["history"])
+    return rows
+
+
 def list_hotspots(user_id: int | None = None) -> list[dict[str, Any]]:
     if user_id is None:
         return _normalize_hotspot_rows(query("SELECT * FROM hotspots ORDER BY id DESC LIMIT 50"))
