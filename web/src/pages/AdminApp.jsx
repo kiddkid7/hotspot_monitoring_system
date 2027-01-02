@@ -657,7 +657,7 @@ export default function AdminApp() {
       {view === "users" && (
         <section>
           <PageHead title="用户管理" description="可清空指定用户的活动数据，包括热点、简报、通知和邮件发送记录、会话、跟踪任务、抓取记录和记忆。账号、个人资料、登录状态、监测主题、抓取计划、通知设置和邮箱配置会保留。用户账号支持单独编辑或删除。" />
-          <div className="mb-3 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div className="mb-4 flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4 md:flex-row md:items-center md:justify-between">
             <form
               className="flex w-full flex-col gap-2 sm:flex-row sm:items-center md:max-w-xl"
               onSubmit={(event) => {
@@ -666,10 +666,12 @@ export default function AdminApp() {
                 setSelectedUserIds([]);
               }}
             >
-              <input className={`${inputClass} w-full`} value={userQuery} placeholder="按用户名、显示名、邮箱、角色或状态查询" onChange={(event) => setUserQuery(event.target.value)} />
+              <label className="sr-only" htmlFor="admin-user-search">搜索用户</label>
+              <input id="admin-user-search" className={`${inputClass} w-full`} value={userQuery} placeholder="按用户名、显示名、邮箱、角色或状态查询" onChange={(event) => setUserQuery(event.target.value)} />
               <button className={`${buttonClass} shrink-0 whitespace-nowrap`} type="submit">搜索</button>
             </form>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="mr-auto text-sm tabular-nums text-slate-600 sm:mr-1">{ready ? `共 ${visibleUsers.length} 位用户` : "正在读取用户…"}</span>
               <button type="button" className={`${ghostButtonClass} shrink-0 whitespace-nowrap`} disabled={!selectedUserIds.some((id) => visibleUserIds.includes(id))} onClick={deleteSelectedUsers}>删除所选</button>
               <button
                 type="button"
@@ -700,14 +702,15 @@ export default function AdminApp() {
             </p>
           )}
           {userHint && !userNotice && !userDialog && <p className="mb-3 text-sm text-slate-500" role="status" aria-live="polite">{userHint}</p>}
-          <div className="max-h-[62vh] overflow-auto rounded-2xl border border-slate-200 bg-white">
-            <table className="min-w-full whitespace-nowrap text-left text-sm">
-              <thead className="bg-slate-50 text-slate-500">
+          <div className="max-h-[68vh] overflow-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <table className="min-w-[1260px] whitespace-nowrap text-left text-sm">
+              <caption className="sr-only">用户账号、通知配置和管理操作</caption>
+              <thead className="sticky top-0 z-10 bg-slate-50 text-xs text-slate-600 shadow-[0_1px_0_0_rgb(226_232_240)]">
                 <tr>
-                  <th className="w-10 px-3 py-3 font-medium">
+                  <th className="w-10 px-3 py-3.5 font-semibold">
                     <input
                       type="checkbox"
-                      className="h-4 w-4 cursor-pointer accent-blue-700"
+                      className="h-4 w-4 cursor-pointer accent-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
                       aria-label="全选用户"
                       checked={allUsersSelected}
                       ref={(element) => {
@@ -716,43 +719,47 @@ export default function AdminApp() {
                       onChange={() => toggleVisible(visibleUserIds, selectedUserIds, setSelectedUserIds, allUsersSelected)}
                     />
                   </th>
-                  <th className="px-3 py-3 font-medium">编号</th>
-                  <th className="px-3 py-3 font-medium">用户名</th>
-                  <th className="px-3 py-3 font-medium">显示名</th>
-                  <th className="px-3 py-3 font-medium">角色</th>
-                  <th className="px-3 py-3 font-medium">状态</th>
-                  <th className="px-3 py-3 font-medium">通知状态</th>
-                  <th className="px-3 py-3 font-medium">邮件通知</th>
-                  <th className="px-3 py-3 font-medium">接收邮箱</th>
-                  <th className="px-3 py-3 font-medium">提醒门槛</th>
-                  <th className="px-3 py-3 font-medium">会话数</th>
-                  <th className="px-3 py-3 font-medium">创建时间</th>
-                  <th className="px-3 py-3 font-medium">操作</th>
+                  <th className="px-3 py-3.5 font-semibold">编号</th>
+                  <th className="px-3 py-3.5 font-semibold">用户名</th>
+                  <th className="px-3 py-3.5 font-semibold">显示名</th>
+                  <th className="px-3 py-3.5 font-semibold">角色</th>
+                  <th className="px-3 py-3.5 font-semibold">状态</th>
+                  <th className="px-3 py-3.5 font-semibold">通知状态</th>
+                  <th className="px-3 py-3.5 font-semibold">邮件通知</th>
+                  <th className="px-3 py-3.5 font-semibold">接收邮箱</th>
+                  <th className="px-3 py-3.5 font-semibold">提醒门槛</th>
+                  <th className="px-3 py-3.5 font-semibold">会话数</th>
+                  <th className="px-3 py-3.5 font-semibold">创建时间</th>
+                  <th className="px-3 py-3.5 font-semibold">操作</th>
                 </tr>
               </thead>
               <tbody>
                 {visibleUsers.map((item) => (
-                  <tr key={item.id} className="border-t border-slate-100">
-                    <td className="px-3 py-3">
+                  <tr key={item.id} className="border-t border-slate-100 transition-colors hover:bg-slate-50/80">
+                    <td className="px-3 py-3.5">
                       <input
                         type="checkbox"
-                        className="h-4 w-4 cursor-pointer accent-blue-700"
+                        className="h-4 w-4 cursor-pointer accent-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
                         aria-label={`选择用户 ${item.username}`}
                         checked={selectedUserIds.includes(item.id)}
                         onChange={() => toggleSelected(selectedUserIds, item.id, setSelectedUserIds)}
                       />
                     </td>
-                    <td className="px-3 py-3">{item.id}</td>
-                    <td className="px-3 py-3">{item.username}</td>
-                    <td className="px-3 py-3">{item.display_name || item.username}</td>
-                    <td className="px-3 py-3">{ROLE_LABEL[item.role] || item.role}</td>
-                    <td className="px-3 py-3">{USER_STATUS[item.status] || item.status}</td>
-                    <td className="px-3 py-3">
+                    <td className="px-3 py-3.5 tabular-nums text-slate-500">{item.id}</td>
+                    <td className="px-3 py-3.5 font-medium text-slate-900">{item.username}</td>
+                    <td className="px-3 py-3.5 text-slate-700">{item.display_name || item.username}</td>
+                    <td className="px-3 py-3.5 text-slate-600">{ROLE_LABEL[item.role] || item.role}</td>
+                    <td className="px-3 py-3.5">
+                      <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${item.status === "active" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-700"}`}>
+                        {USER_STATUS[item.status] || item.status}
+                      </span>
+                    </td>
+                    <td className="px-3 py-3.5">
                       <span className={`rounded-full px-2.5 py-1 text-xs ${item.notify_enabled ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
                         {item.notify_enabled ? "已开启" : "已关闭"}
                       </span>
                     </td>
-                    <td className="px-3 py-3">
+                    <td className="px-3 py-3.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className={`rounded-full px-2.5 py-1 text-xs ${item.email_notifications_enabled ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
                           {item.email_notifications_enabled ? "已开启" : "已禁用"}
@@ -768,11 +775,11 @@ export default function AdminApp() {
                         </button>
                       </div>
                     </td>
-                    <td className="max-w-64 whitespace-normal break-all px-3 py-3 text-slate-600">{item.notify_email || "未配置"}</td>
-                    <td className="px-3 py-3">{IMPORTANCE_LABEL[item.notify_min_importance] || item.notify_min_importance || "-"}</td>
-                    <td className="px-3 py-3">{item.session_count || 0}</td>
-                    <td className="px-3 py-3">{item.created_at || "-"}</td>
-                    <td className="px-3 py-3">
+                    <td className="max-w-64 whitespace-normal break-all px-3 py-3.5 text-slate-600">{item.notify_email || "未配置"}</td>
+                    <td className="px-3 py-3.5 text-slate-600">{IMPORTANCE_LABEL[item.notify_min_importance] || item.notify_min_importance || "-"}</td>
+                    <td className="px-3 py-3.5 tabular-nums text-slate-600">{item.session_count || 0}</td>
+                    <td className="px-3 py-3.5 text-slate-600">{item.created_at || "-"}</td>
+                    <td className="px-3 py-3.5">
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
@@ -824,11 +831,15 @@ export default function AdminApp() {
               </tbody>
             </table>
             {ready && !visibleUsers.length && <p className="px-4 py-6 text-sm text-slate-500">没有匹配的用户。</p>}
+            {!ready && <p className="px-4 py-6 text-sm text-slate-500" role="status" aria-live="polite">正在加载用户数据…</p>}
           </div>
           {userDialog && (
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" onClick={() => setUserDialog(null)}>
               <form
-                className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-xl"
+                className="max-h-[90vh] w-full max-w-lg overflow-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="user-dialog-title"
                 onClick={(event) => event.stopPropagation()}
                 onSubmit={async (event) => {
                   event.preventDefault();
@@ -862,7 +873,7 @@ export default function AdminApp() {
                   }
                 }}
               >
-                <h3 className="text-lg font-semibold text-slate-900">{userDialog === "create" ? "新增用户" : "编辑用户"}</h3>
+                <h3 id="user-dialog-title" className="text-lg font-semibold text-slate-900">{userDialog === "create" ? "新增用户" : "编辑用户"}</h3>
                 <div className="mt-4 grid gap-3 md:grid-cols-2">
                   {userDialog === "create" ? (
                     <>
@@ -896,7 +907,7 @@ export default function AdminApp() {
                     </>
                   )}
                 </div>
-                {userHint && <p className="mt-3 text-sm text-slate-500">{userHint}</p>}
+                {userHint && <p className="mt-3 text-sm text-slate-600" role="status" aria-live="polite">{userHint}</p>}
                 <div className="mt-4 flex justify-end gap-2">
                   <button type="button" className={ghostButtonClass} onClick={() => setUserDialog(null)}>取消</button>
                   <button className={buttonClass} type="submit">{userDialog === "create" ? "创建" : "保存"}</button>
@@ -911,7 +922,7 @@ export default function AdminApp() {
         <section>
           <PageHead title="会话管理" description="按用户、类型、状态和主题分类查询会话，可查看详情，也可勾选后统一删除。" />
           <form
-            className="mb-4 grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 md:grid-cols-5"
+            className="mb-4 grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-2 xl:grid-cols-5"
             onSubmit={(event) => {
               event.preventDefault();
               setAppliedSessionQuery(sessionQuery);
@@ -949,18 +960,24 @@ export default function AdminApp() {
             </Field>
             <div className="flex items-end"><button className={`${buttonClass} w-full whitespace-nowrap`} type="submit">查询</button></div>
           </form>
-          <div className="mb-3 flex items-center justify-between gap-3">
-            {sessionHint && !sessionDialog ? <p className="text-sm text-slate-500">{sessionHint}</p> : <span />}
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <p className="text-sm font-medium tabular-nums text-slate-700" role="status" aria-live="polite">
+                {ready ? `当前显示 ${sessions.length} 条会话` : "正在读取会话…"}
+              </p>
+              {sessionHint && !sessionDialog && <p className="text-sm text-slate-600">{sessionHint}</p>}
+            </div>
             <button type="button" className={`${ghostButtonClass} shrink-0 whitespace-nowrap`} disabled={!selectedSessionIds.some((id) => visibleSessionIds.includes(id))} onClick={deleteSelectedSessions}>删除所选</button>
           </div>
-          <div className="max-h-[68vh] overflow-auto rounded-2xl border border-slate-200 bg-white">
-            <table className="min-w-full whitespace-nowrap text-left text-sm">
-              <thead className="bg-slate-50 text-slate-500">
+          <div className="max-h-[68vh] overflow-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <table className="min-w-[1080px] whitespace-nowrap text-left text-sm">
+              <caption className="sr-only">会话列表及管理操作</caption>
+              <thead className="sticky top-0 z-10 bg-slate-50 text-xs text-slate-600 shadow-[0_1px_0_0_rgb(226_232_240)]">
                 <tr>
-                  <th className="w-10 px-3 py-3 font-medium">
+                  <th className="w-10 px-3 py-3.5 font-semibold">
                     <input
                       type="checkbox"
-                      className="h-4 w-4 cursor-pointer accent-blue-700"
+                      className="h-4 w-4 cursor-pointer accent-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
                       aria-label="全选会话"
                       checked={allSessionsSelected}
                       ref={(element) => {
@@ -969,39 +986,43 @@ export default function AdminApp() {
                       onChange={() => toggleVisible(visibleSessionIds, selectedSessionIds, setSelectedSessionIds, allSessionsSelected)}
                     />
                   </th>
-                  <th className="px-3 py-3 font-medium">编号</th>
-                  <th className="px-3 py-3 font-medium">所属用户</th>
-                  <th className="px-3 py-3 font-medium">标题</th>
-                  <th className="px-3 py-3 font-medium">类型</th>
-                  <th className="px-3 py-3 font-medium">主题</th>
-                  <th className="px-3 py-3 font-medium">状态</th>
-                  <th className="px-3 py-3 font-medium">创建时间</th>
-                  <th className="px-3 py-3 font-medium">操作</th>
+                  <th className="px-3 py-3.5 font-semibold">编号</th>
+                  <th className="px-3 py-3.5 font-semibold">所属用户</th>
+                  <th className="px-3 py-3.5 font-semibold">标题</th>
+                  <th className="px-3 py-3.5 font-semibold">类型</th>
+                  <th className="px-3 py-3.5 font-semibold">主题</th>
+                  <th className="px-3 py-3.5 font-semibold">状态</th>
+                  <th className="px-3 py-3.5 font-semibold">创建时间</th>
+                  <th className="px-3 py-3.5 font-semibold">操作</th>
                 </tr>
               </thead>
               <tbody>
                 {sessions.map((item) => (
                   <tr
                     key={item.id}
-                    className={`border-t border-slate-100 ${Number(item.id) === Number(selectedSessionId) ? "bg-slate-50" : ""}`}
+                    className={`border-t border-slate-100 transition-colors hover:bg-slate-50/80 ${Number(item.id) === Number(selectedSessionId) ? "bg-blue-50/60" : ""}`}
                   >
-                    <td className="px-3 py-3">
+                    <td className="px-3 py-3.5">
                       <input
                         type="checkbox"
-                        className="h-4 w-4 cursor-pointer accent-blue-700"
+                        className="h-4 w-4 cursor-pointer accent-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
                         aria-label={`选择会话 ${item.id}`}
                         checked={selectedSessionIds.includes(item.id)}
                         onChange={() => toggleSelected(selectedSessionIds, item.id, setSelectedSessionIds)}
                       />
                     </td>
-                    <td className="px-3 py-3">{item.id}</td>
-                    <td className="px-3 py-3">{item.display_name || item.username || "未分配用户"}</td>
-                    <td className="px-3 py-3">{item.user_goal}</td>
-                    <td className="px-3 py-3">{SESSION_INTENT[item.intent] || item.intent || "-"}</td>
-                    <td className="px-3 py-3">{item.keyword || "-"}</td>
-                    <td className="px-3 py-3">{SESSION_STATUS[item.status] || item.status}</td>
-                    <td className="px-3 py-3">{item.created_at || "-"}</td>
-                    <td className="px-3 py-3">
+                    <td className="px-3 py-3.5 tabular-nums text-slate-500">{item.id}</td>
+                    <td className="px-3 py-3.5 font-medium text-slate-800">{item.display_name || item.username || "未分配用户"}</td>
+                    <td className="max-w-[22rem] truncate px-3 py-3.5 text-slate-700" title={item.user_goal || ""}>{item.user_goal || "—"}</td>
+                    <td className="px-3 py-3.5 text-slate-600">{SESSION_INTENT[item.intent] || item.intent || "—"}</td>
+                    <td className="px-3 py-3.5 text-slate-600">{item.keyword || "—"}</td>
+                    <td className="px-3 py-3.5">
+                      <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${item.status === "failed" ? "bg-rose-50 text-rose-700" : item.status === "running" ? "bg-blue-50 text-blue-700" : "bg-emerald-50 text-emerald-700"}`}>
+                        {SESSION_STATUS[item.status] || item.status}
+                      </span>
+                    </td>
+                    <td className="px-3 py-3.5 text-slate-600">{item.created_at || "—"}</td>
+                    <td className="px-3 py-3.5">
                       <div className="flex flex-nowrap gap-2">
                         <button
                           type="button"
@@ -1050,6 +1071,7 @@ export default function AdminApp() {
               </tbody>
             </table>
             {ready && !sessions.length && <p className="px-4 py-6 text-sm text-slate-500">没有匹配的会话。</p>}
+            {!ready && <p className="px-4 py-6 text-sm text-slate-500" role="status" aria-live="polite">正在加载会话数据…</p>}
           </div>
           {sessionDialog && sessionDetail && (
             <div
@@ -1062,11 +1084,14 @@ export default function AdminApp() {
             >
               <article
                 className="max-h-[86vh] w-full max-w-3xl overflow-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="session-dialog-title"
                 onClick={(event) => event.stopPropagation()}
               >
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <h3 className="text-lg font-semibold">#{sessionDetail.session?.id} {sessionDetail.session?.keyword || sessionDetail.session?.user_goal}</h3>
+                    <h3 id="session-dialog-title" className="text-lg font-semibold text-slate-900">#{sessionDetail.session?.id} {sessionDetail.session?.keyword || sessionDetail.session?.user_goal}</h3>
                     <p className="mt-2 text-sm text-slate-600">{sessionDetail.session?.user_goal}</p>
                     <p className="mt-1 text-xs text-slate-500">{sessionDetail.session?.display_name || sessionDetail.session?.username} · {SESSION_INTENT[sessionDetail.session?.intent] || sessionDetail.session?.intent || "未分类"} · {SESSION_STATUS[sessionDetail.session?.status] || sessionDetail.session?.status} · {sessionDetail.session?.created_at}</p>
                   </div>
@@ -1096,6 +1121,9 @@ export default function AdminApp() {
                       <p className="text-xs text-slate-500">{item.source}</p>
                     </div>
                   ))}
+                  {!(sessionDetail.hotspots || []).length && !(sessionDetail.reports || []).length && !(sessionDetail.messages || []).length && (
+                    <p className="rounded-xl bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">此会话暂无可展示的详细记录。</p>
+                  )}
                 </div>
                 {(sessionDetail.reports || [])[0]?.suggestion && (
                   <section className="mt-4 rounded-xl bg-amber-50 p-4">
@@ -1124,17 +1152,17 @@ export default function AdminApp() {
         <section>
           {taskTab === "schedule" && (
             <>
-              <PageHead
-                title="调度配置"
-                description="每位用户在前台自行设置抓取频率。管理员可暂停或恢复全局定时任务，并查看系统频率边界。"
-                actions={
-                  <div className="flex flex-wrap items-center gap-3" aria-busy={scheduleRunPending}>
-                    <p className="text-sm text-slate-600" role="status" aria-live="polite">
-                      {scheduleRunMessage}
-                    </p>
+              <header className="mb-6">
+                <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
+                  <div>
+                    <h2 className="text-2xl font-semibold tracking-tight text-slate-900 md:text-3xl">调度配置</h2>
+                    <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">每位用户在前台自行设置抓取频率。管理员可暂停或恢复全局定时任务，并查看系统频率边界。</p>
+                  </div>
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center md:pt-1" aria-busy={scheduleRunPending}>
+                    {scheduleRunMessage && <p className="text-sm text-slate-600 sm:text-right" role="status" aria-live="polite">{scheduleRunMessage}</p>}
                     <button
                       type="button"
-                      className={`${ghostButtonClass} disabled:cursor-not-allowed disabled:opacity-50`}
+                      className={`${ghostButtonClass} w-full disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto`}
                       disabled={scheduleRunPending}
                       onClick={() => {
                         if (scheduleRunPending) return;
@@ -1146,50 +1174,95 @@ export default function AdminApp() {
                       {scheduleRunPending ? "抓取中…" : "立即抓取一次"}
                     </button>
                   </div>
-                }
-              />
-              <BentoGrid className="mb-4 max-w-none md:auto-rows-auto md:grid-cols-4">
-                <StatCard label="定时状态" value={data.schedule?.running ? "抓取中" : data.schedule?.enabled ? "运行中" : "已暂停"} />
-                <StatCard label="用户定时" value={`${data.schedule?.scheduled_user_count || 0} / ${data.schedule?.user_count || 0} 人`} />
-                <StatCard label="允许间隔" value={`${data.schedule?.min_interval_minutes || 5} 分钟 – ${Math.round((data.schedule?.max_interval_minutes || 10080) / 1440)} 天`} />
-                <StatCard label="上次抓取" value={data.schedule?.last_run || "尚未执行"} />
-                <StatCard label="下次抓取" value={data.schedule?.enabled ? data.schedule?.next_run || "待计算" : "—"} />
-              </BentoGrid>
-              <form
-                className="rounded-2xl border border-slate-200 bg-white p-5"
-                onSubmit={async (event) => {
-                  event.preventDefault();
-                  setScheduleSaving(true);
-                  setScheduleHint("正在保存全局调度开关…");
-                  try {
-                    const saved = await apiJson("/api/schedule", {
-                      method: "PUT",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ schedule_enabled: scheduleEnabled }),
-                    });
-                    setScheduleDirty(false);
-                    setScheduleEnabled(Boolean(saved.enabled));
-                    setScheduleHint("全局调度开关已保存。");
-                    await refreshAdmin();
-                  } catch (error) {
-                    setScheduleHint(error.message || "保存调度开关失败。");
-                  } finally {
-                    setScheduleSaving(false);
-                  }
-                }}
-              >
-                <label className="mb-4 flex items-center gap-2 text-sm">
-                  <input type="checkbox" checked={scheduleEnabled} onChange={(event) => { setScheduleEnabled(event.target.checked); setScheduleDirty(true); }} />
-                  启用全局定时抓取
-                </label>
-                <p className="mb-4 rounded-xl bg-slate-50 p-4 text-sm leading-6 text-slate-600">
-                  用户可以分别选择固定间隔或每日执行时间。系统限制固定间隔为 {data.schedule?.min_interval_minutes || 5} 分钟至 {Math.round((data.schedule?.max_interval_minutes || 10080) / 1440)} 天；关闭此开关会暂停所有用户的自动抓取，不影响各自保存的配置。
-                </p>
-                <button className={`${buttonClass} disabled:cursor-not-allowed disabled:opacity-50`} type="submit" disabled={scheduleSaving}>
-                  {scheduleSaving ? "保存中…" : "保存全局开关"}
-                </button>
-                <p className="mt-3 text-sm text-slate-500">{scheduleHint}</p>
-              </form>
+                </div>
+              </header>
+              <div className="grid gap-4 xl:grid-cols-[minmax(0,1.05fr)_minmax(20rem,0.95fr)] xl:items-stretch">
+                <div className="space-y-4">
+                  <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6" aria-label="调度运行状态">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-sm font-medium text-slate-600">
+                          <Pulse size={18} weight="duotone" aria-hidden="true" />
+                          <span>运行状态</span>
+                        </div>
+                        <div className="mt-3 flex flex-wrap items-center gap-3">
+                          <h3 className="text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">
+                            {data.schedule?.running ? "正在抓取" : data.schedule?.enabled ? "全局调度已开启" : "全局调度已暂停"}
+                          </h3>
+                          <span className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-sm font-medium ${data.schedule?.running ? "bg-blue-50 text-blue-700" : data.schedule?.enabled ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>
+                            <span className={`size-2 rounded-full ${data.schedule?.running ? "animate-pulse bg-blue-500" : data.schedule?.enabled ? "bg-emerald-500" : "bg-amber-500"}`} aria-hidden="true" />
+                            {data.schedule?.running ? "抓取中" : data.schedule?.enabled ? "运行中" : "已暂停"}
+                          </span>
+                        </div>
+                        <p className="mt-2 text-sm leading-6 text-slate-600">
+                          {data.schedule?.running
+                            ? "系统正在执行抓取任务。"
+                            : data.schedule?.enabled
+                              ? "系统将按用户已保存的计划持续监测。"
+                              : "自动抓取已暂停，用户保存的计划不会被删除。"}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="mt-5 grid gap-3 border-t border-slate-100 pt-4 sm:grid-cols-2">
+                      <div className="min-w-0">
+                        <p className="text-sm text-slate-500">上次抓取</p>
+                        <p className="mt-1 break-words text-sm font-medium leading-6 text-slate-900">{data.schedule?.last_run || "尚未执行"}</p>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm text-slate-500">下次抓取</p>
+                        <p className="mt-1 break-words text-sm font-medium leading-6 text-slate-900">{data.schedule?.enabled ? data.schedule?.next_run || "待计算" : "—"}</p>
+                      </div>
+                    </div>
+                  </section>
+                  <BentoGrid className="max-w-none md:auto-rows-auto md:grid-cols-2">
+                    <StatCard label="用户定时" value={`${data.schedule?.scheduled_user_count || 0} / ${data.schedule?.user_count || 0} 人`} />
+                    <StatCard label="允许间隔" value={`${data.schedule?.min_interval_minutes || 5} 分钟 – ${Math.round((data.schedule?.max_interval_minutes || 10080) / 1440)} 天`} />
+                  </BentoGrid>
+                </div>
+                <form
+                  className="flex flex-col rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6"
+                  onSubmit={async (event) => {
+                    event.preventDefault();
+                    setScheduleSaving(true);
+                    setScheduleHint("正在保存全局调度开关…");
+                    try {
+                      const saved = await apiJson("/api/schedule", {
+                        method: "PUT",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ schedule_enabled: scheduleEnabled }),
+                      });
+                      setScheduleDirty(false);
+                      setScheduleEnabled(Boolean(saved.enabled));
+                      setScheduleHint("全局调度开关已保存。");
+                      await refreshAdmin();
+                    } catch (error) {
+                      setScheduleHint(error.message || "保存调度开关失败。");
+                    } finally {
+                      setScheduleSaving(false);
+                    }
+                  }}
+                >
+                  <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <h3 className="font-semibold text-slate-900">全局自动抓取</h3>
+                      <p className="mt-1 text-sm leading-6 text-slate-600">控制所有用户已保存的自动抓取计划。</p>
+                    </div>
+                    <label className="inline-flex min-h-11 cursor-pointer items-center gap-3 rounded-xl border border-slate-200 px-3 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50">
+                      <input className="h-4 w-4 accent-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" type="checkbox" checked={scheduleEnabled} onChange={(event) => { setScheduleEnabled(event.target.checked); setScheduleDirty(true); }} />
+                      启用全局定时抓取
+                    </label>
+                  </div>
+                  <p className="my-4 rounded-xl border border-slate-100 bg-slate-50 p-4 text-sm leading-6 text-slate-700">
+                    用户可以分别选择固定间隔或每日执行时间。系统限制固定间隔为 {data.schedule?.min_interval_minutes || 5} 分钟至 {Math.round((data.schedule?.max_interval_minutes || 10080) / 1440)} 天；关闭此开关会暂停所有用户的自动抓取，不影响各自保存的配置。
+                  </p>
+                  <div className="mt-auto flex flex-col gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center">
+                    <button className={`${buttonClass} disabled:cursor-not-allowed disabled:opacity-50`} type="submit" disabled={scheduleSaving}>
+                      {scheduleSaving ? "保存中…" : "保存全局开关"}
+                    </button>
+                    <p className="text-sm text-slate-600" role="status" aria-live="polite">{scheduleHint}</p>
+                  </div>
+                </form>
+              </div>
               {crawlPickerOpen && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" onClick={() => setCrawlPickerOpen(false)}>
                   <div
@@ -1246,20 +1319,33 @@ export default function AdminApp() {
           {taskTab === "jobs" && (
             <>
               <PageHead title="运行记录" description={`最近最多 ${data.schedule?.jobs?.length || 0} 条定时与手动抓取任务的执行结果。`} />
-              <div className="flex max-h-[70vh] flex-col gap-3 overflow-auto">
+              <div className="flex flex-col gap-3 rounded-2xl">
                 {(data.schedule?.jobs || []).map((job) => (
-                  <article key={job.id} className="rounded-2xl border border-slate-200 bg-white p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <strong>{TRIGGER_LABEL[job.trigger_type] || job.trigger_type} · {JOB_STATUS[job.status] || job.status}</strong>
-                      <span className="text-sm text-slate-500">{job.started_at}</span>
+                  <article key={job.id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition-colors hover:border-slate-300 sm:p-5">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="font-semibold text-slate-900">{TRIGGER_LABEL[job.trigger_type] || job.trigger_type}</h3>
+                          <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${job.status === "failed" ? "bg-rose-50 text-rose-700" : job.status === "running" ? "bg-blue-50 text-blue-700" : "bg-emerald-50 text-emerald-700"}`}>
+                            {JOB_STATUS[job.status] || job.status}
+                          </span>
+                        </div>
+                        <p className="mt-1 truncate text-sm font-medium text-slate-700">{job.display_name || job.username || "未分配用户"}</p>
+                      </div>
+                      <time className="shrink-0 text-sm tabular-nums text-slate-500">{job.started_at || "—"}</time>
                     </div>
-                    <p className="mt-1 text-sm text-slate-500">{job.display_name || job.username || "未分配用户"}</p>
-                    <p className="text-sm text-slate-600">主题：{job.keywords || "AI"} · 热点 {job.hotspot_count ?? 0} 条</p>
-                    <p className="text-sm text-slate-600">{job.message}</p>
+                    <div className="mt-4 grid gap-2 border-t border-slate-100 pt-3 text-sm sm:grid-cols-2">
+                      <p className="text-slate-600"><span className="font-medium text-slate-700">监测主题：</span>{job.keywords || "AI"}</p>
+                      <p className="text-slate-600"><span className="font-medium text-slate-700">发现热点：</span><span className="tabular-nums">{job.hotspot_count ?? 0}</span> 条</p>
+                    </div>
+                    {job.message && <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-sm leading-6 text-slate-700">{job.message}</p>}
                   </article>
                 ))}
                 {ready && !(data.schedule?.jobs || []).length && (
-                  <p className="rounded-2xl border border-slate-200 bg-white px-4 py-8 text-center text-sm text-slate-500">暂无抓取运行记录。</p>
+                  <p className="rounded-2xl border border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-600">暂无抓取运行记录。</p>
+                )}
+                {!ready && (
+                  <p className="rounded-2xl border border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-600" role="status" aria-live="polite">正在加载运行记录…</p>
                 )}
               </div>
             </>
@@ -1271,7 +1357,7 @@ export default function AdminApp() {
         <section>
           <PageHead title="通知送达记录" description="按用户、主题、通知渠道、状态和日期筛选最近的站内与邮件通知结果。" />
           <form
-            className="mb-4 grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:grid-cols-2 xl:grid-cols-6"
+            className="mb-4 grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6"
             onSubmit={(event) => event.preventDefault()}
           >
             <label className="flex flex-col gap-2 text-sm font-medium text-slate-700">
@@ -1313,24 +1399,27 @@ export default function AdminApp() {
               <input className={inputClass} value={noticeQuery.keyword} onChange={(event) => setNoticeQuery({ ...noticeQuery, keyword: event.target.value })} placeholder="搜索用户、主题或标题" />
             </label>
           </form>
-          <p className="mb-2 text-sm text-slate-500">显示最近最多 80 条记录中的 {notifications.length} 条。</p>
-          <div className="max-h-[70vh] overflow-auto rounded-2xl border border-slate-200 bg-white">
+          <p className="mb-2 text-sm tabular-nums text-slate-600" role="status" aria-live="polite">
+            {ready ? `最近最多 80 条记录 · 当前显示 ${notifications.length} 条` : "正在读取通知记录…"}
+          </p>
+          <div className="max-h-[70vh] overflow-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
             {notifications.map((item) => (
-              <div key={item.id} className="flex flex-col gap-2 border-b border-slate-100 px-4 py-3 last:border-b-0 md:flex-row md:items-center md:justify-between">
+              <article key={item.id} className="flex flex-col gap-3 border-b border-slate-100 px-4 py-4 transition-colors hover:bg-slate-50/70 last:border-b-0 sm:px-5 md:flex-row md:items-center md:justify-between">
                 <div className="min-w-0">
-                  <strong className="block truncate">{item.title}</strong>
-                  <p className="text-sm text-slate-500">{item.display_name || item.username} · {item.topic || "未标注主题"}</p>
+                  <h3 className="truncate font-medium text-slate-900" title={item.title || ""}>{item.title || "未命名通知"}</h3>
+                  <p className="mt-1 text-sm text-slate-600">{item.display_name || item.username} <span aria-hidden="true">·</span> {item.topic || "未标注主题"}</p>
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-2 text-sm">
                   <span className="rounded-full bg-slate-100 px-2.5 py-1 text-slate-700">{CHANNEL_LABEL[item.channel] || item.channel}</span>
                   <span className={`rounded-full px-2.5 py-1 ${item.status === "failed" ? "bg-rose-50 text-rose-700" : item.status === "sent" || item.status === "read" ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>{STATUS_LABEL[item.status] || item.status}</span>
-                  <time className="text-xs text-slate-500">{item.created_at}</time>
+                  <time className="text-xs tabular-nums text-slate-500">{item.created_at || "—"}</time>
                 </div>
-              </div>
+              </article>
             ))}
             {ready && !notifications.length && (
-              <p className="px-4 py-8 text-center text-sm text-slate-500">没有符合筛选条件的通知记录。</p>
+              <p className="px-4 py-10 text-center text-sm text-slate-600">没有符合筛选条件的通知记录。</p>
             )}
+            {!ready && <p className="px-4 py-10 text-center text-sm text-slate-600" role="status" aria-live="polite">正在加载通知记录…</p>}
           </div>
         </section>
       )}
