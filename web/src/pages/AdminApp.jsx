@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  ArrowRight,
   Bell,
   ChartBar,
   Clock,
+  EnvelopeSimple,
+  Pulse,
   SignOut,
   Users,
   ChatCircle,
@@ -170,7 +173,6 @@ export default function AdminApp() {
     }
     return true;
   });
-  const latest = (data.schedule?.jobs || [])[0];
   const topicUserCounts = new Map();
   for (const item of data.users || []) {
     for (const topic of parseList(item.schedule_keywords)) {
@@ -193,6 +195,44 @@ export default function AdminApp() {
     count: recentJobs.filter((job) => job.status === item.status).length,
   }));
   const jobCount = recentJobs.length;
+  const activeUserCount = (data.users || []).filter((item) => item.status === "active").length;
+  const scheduleLabel = !ready
+    ? "正在读取"
+    : data.schedule?.running
+      ? "抓取中"
+      : data.schedule?.enabled
+        ? "运行中"
+        : "已暂停";
+  const overviewStats = [
+    {
+      label: "启用用户",
+      value: ready ? `${activeUserCount}` : "—",
+      detail: ready ? `共 ${(data.users || []).length} 个账号` : "正在加载用户数据",
+      icon: <Users size={20} weight="duotone" />,
+      tone: "bg-blue-50 text-blue-700",
+    },
+    {
+      label: "定时任务",
+      value: scheduleLabel,
+      detail: ready ? (data.schedule?.enabled ? "全局调度已开启" : "全局调度已暂停") : "正在读取调度状态",
+      icon: <Clock size={20} weight="duotone" />,
+      tone: data.schedule?.enabled ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800",
+    },
+    {
+      label: "站内未读",
+      value: ready ? `${unread}` : "—",
+      detail: "等待查看的站内通知",
+      icon: <Bell size={20} weight="duotone" />,
+      tone: "bg-orange-50 text-orange-700",
+    },
+    {
+      label: "邮件已发",
+      value: ready ? `${sent}` : "—",
+      detail: "已成功送达的邮件通知",
+      icon: <EnvelopeSimple size={20} weight="duotone" />,
+      tone: "bg-violet-50 text-violet-700",
+    },
+  ];
 
   function toggleSelected(ids, id, setter) {
     setter(ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]);
@@ -368,140 +408,228 @@ export default function AdminApp() {
       }
     >
       {view === "overview" && (
-        <section>
+        <section className="mx-auto w-full max-w-[1600px]">
           <PageHead
             title="运行概况"
-            description="查看用户规模、监测主题分布、抓取运行和通知发送情况。"
+            description="集中查看用户活跃度、热点监测关注与自动抓取状态。数据每 15 秒自动同步。"
             actions={
               <div className="flex flex-wrap gap-2">
-                <button type="button" className={ghostButtonClass} onClick={() => { setTaskTab("jobs"); setView("tasks"); }}>查看抓取记录</button>
-                <button type="button" className={ghostButtonClass} onClick={() => setView("notices")}>查看通知记录</button>
+                <button type="button" className={ghostButtonClass} onClick={() => setView("users")}>用户管理 <ArrowRight className="ml-2" size={16} /></button>
+                <button type="button" className={ghostButtonClass} onClick={() => { setTaskTab("jobs"); setView("tasks"); }}>抓取记录 <ArrowRight className="ml-2" size={16} /></button>
+                <button type="button" className={ghostButtonClass} onClick={() => setView("notices")}>通知记录 <ArrowRight className="ml-2" size={16} /></button>
               </div>
             }
           />
-          <BentoGrid className="mb-4 max-w-none md:auto-rows-auto md:grid-cols-4">
-            <StatCard label="启用用户" value={ready ? `${(data.users || []).filter((item) => item.status === "active").length} 人` : "加载中"} />
-            <StatCard label="定时状态" value={ready ? (data.schedule?.running ? "抓取中" : data.schedule?.enabled ? "运行中" : "已暂停") : "加载中"} />
-            <StatCard label="站内未读" value={ready ? `${unread} 条` : "加载中"} />
-            <StatCard label="邮件已发" value={ready ? `${sent} 条` : "加载中"} />
-          </BentoGrid>
-          <div className="mb-4 grid gap-4 xl:grid-cols-2">
-            <article className="rounded-2xl border border-slate-200 bg-white p-4">
-              <div className="mb-4 flex items-start justify-between gap-3">
+          <article className="mb-4 overflow-hidden rounded-2xl bg-[#102a43] p-5 text-white shadow-sm sm:p-6">
+            <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex min-w-0 items-start gap-4">
+                <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-white/10 text-blue-200">
+                  <Pulse size={24} weight="duotone" aria-hidden="true" />
+                </span>
                 <div>
-                  <h3 className="font-medium text-slate-900">监测主题关注度</h3>
+                  <p className="text-sm font-medium text-blue-200">自动抓取状态</p>
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    <h3 className="text-xl font-semibold tracking-tight">{scheduleLabel}</h3>
+                    {ready && (
+                      <span className={`size-2.5 rounded-full ${data.schedule?.running ? "animate-pulse bg-blue-300" : data.schedule?.enabled ? "bg-emerald-400" : "bg-amber-300"}`} />
+                    )}
+                  </div>
+                  <p className="mt-1 text-sm leading-6 text-blue-100/75">
+                    {!ready ? "正在读取调度信息…" : data.schedule?.enabled
+                      ? "全局调度已开启，系统将按用户计划持续监测。"
+                      : "全局调度已暂停，用户保存的计划不会被删除。"}
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-x-8 gap-y-3 border-t border-white/10 pt-4 sm:grid-cols-3 lg:grid-cols-[minmax(120px,1fr)_minmax(120px,1fr)_minmax(145px,auto)] lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
+                <div>
+                  <p className="text-xs text-blue-200/75">下次抓取</p>
+                  <p className="mt-1 text-sm font-medium text-white">{data.schedule?.enabled ? data.schedule?.next_run || "待计算" : "已暂停"}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-blue-200/75">上次抓取</p>
+                  <p className="mt-1 text-sm font-medium text-white">{data.schedule?.last_run || "尚未执行"}</p>
+                </div>
+                <button
+                  type="button"
+                  className="col-span-2 inline-flex min-h-11 min-w-[145px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-white/20 px-3 text-sm font-medium text-white transition-colors hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:col-span-1"
+                  onClick={() => { setTaskTab("schedule"); setView("tasks"); }}
+                >
+                  调度配置 <ArrowRight size={16} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          </article>
+          <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {overviewStats.map((stat) => (
+              <article key={stat.label} className="flex min-w-0 items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-slate-600">{stat.label}</p>
+                  <p className="mt-2 truncate text-2xl font-semibold tracking-tight text-slate-900">{stat.value}</p>
+                  <p className="mt-1 truncate text-xs text-slate-500">{stat.detail}</p>
+                </div>
+                <span className={`flex size-11 shrink-0 items-center justify-center rounded-xl ${stat.tone}`} aria-hidden="true">{stat.icon}</span>
+              </article>
+            ))}
+          </div>
+          <div className="mb-4 grid gap-4 xl:grid-cols-2">
+            <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="mb-5 flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="font-semibold text-slate-900">监测主题关注度</h3>
                   <p className="mt-1 text-sm text-slate-500">按关注用户数排序 · 前 8 个主题</p>
                 </div>
-                <span className="whitespace-nowrap text-sm text-slate-500">{topicUserCounts.size} 个主题</span>
+                <span className="shrink-0 rounded-full bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-800">{topicUserCounts.size} 个主题</span>
               </div>
               {topicStats.length ? (
                 <ol className="space-y-4">
-                  {topicStats.map((item) => (
+                  {topicStats.map((item, index) => (
                     <li key={item.topic}>
-                      <div className="mb-1 flex items-center justify-between gap-3 text-sm">
-                        <span className="truncate font-medium text-slate-700">{item.topic}</span>
-                        <span className="whitespace-nowrap text-slate-500">{item.userCount} 位用户</span>
+                      <div className="mb-1.5 flex items-center justify-between gap-3 text-sm">
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span className="w-5 shrink-0 text-xs font-semibold tabular-nums text-slate-400">{String(index + 1).padStart(2, "0")}</span>
+                          <span className="truncate font-medium text-slate-700">{item.topic}</span>
+                        </span>
+                        <span className="shrink-0 text-slate-500">{item.userCount} 位用户</span>
                       </div>
-                      <div className="h-2 overflow-hidden rounded-full bg-slate-100">
-                        <div
-                          className="h-full rounded-full bg-blue-600"
-                          style={{ width: `${(item.userCount / maxTopicUsers) * 100}%` }}
-                        />
+                      <div
+                        className="h-2 overflow-hidden rounded-full bg-slate-100"
+                        role="progressbar"
+                        aria-label={`${item.topic}关注用户占比`}
+                        aria-valuemin={0}
+                        aria-valuemax={maxTopicUsers}
+                        aria-valuenow={item.userCount}
+                      >
+                        <div className={`h-full rounded-full ${index === 0 ? "bg-orange-500" : "bg-blue-600"}`} style={{ width: `${(item.userCount / maxTopicUsers) * 100}%` }} />
                       </div>
                     </li>
                   ))}
                 </ol>
               ) : (
-                <p className="py-6 text-center text-sm text-slate-500">{ready ? "暂无监测主题数据。" : "正在加载…"}</p>
+                <p className="rounded-xl bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">{ready ? "暂无监测主题数据。" : "正在加载…"}</p>
               )}
             </article>
-            <article className="rounded-2xl border border-slate-200 bg-white p-4">
-              <div className="mb-4 flex items-start justify-between gap-3">
+            <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="mb-5 flex items-start justify-between gap-3">
                 <div>
-                  <h3 className="font-medium text-slate-900">抓取任务状态</h3>
+                  <h3 className="font-semibold text-slate-900">抓取任务状态</h3>
                   <p className="mt-1 text-sm text-slate-500">最近任务执行结果分布</p>
                 </div>
-                <span className="whitespace-nowrap text-sm text-slate-500">{jobCount} 次</span>
+                <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">{jobCount} 次</span>
               </div>
-              <ul className="space-y-4">
+              <ul className="space-y-5">
                 {jobStatusStats.map((item) => {
                   const percentage = jobCount ? Math.round((item.count / jobCount) * 100) : 0;
                   return (
                     <li key={item.status}>
-                      <div className="mb-1 flex items-center justify-between gap-3 text-sm">
-                        <span className="flex items-center gap-2 text-slate-700">
-                          <span className={`h-2.5 w-2.5 rounded-full ${item.color}`} />
+                      <div className="mb-2 flex items-center justify-between gap-3 text-sm">
+                        <span className="flex items-center gap-2 font-medium text-slate-700">
+                          <span className={`size-2.5 rounded-full ${item.color}`} aria-hidden="true" />
                           {item.label}
                         </span>
-                        <span className="whitespace-nowrap text-slate-500">{item.count} 次 · {percentage}%</span>
+                        <span className="shrink-0 tabular-nums text-slate-500">{item.count} 次 <span className="text-slate-400">· {percentage}%</span></span>
                       </div>
-                      <div className="h-2 overflow-hidden rounded-full bg-slate-100">
-                        <div
-                          className={`h-full rounded-full ${item.color}`}
-                          style={{ width: `${percentage}%` }}
-                        />
+                      <div
+                        className="h-2.5 overflow-hidden rounded-full bg-slate-100"
+                        role="progressbar"
+                        aria-label={`${item.label}占比`}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={percentage}
+                      >
+                        <div className={`h-full rounded-full ${item.color}`} style={{ width: `${percentage}%` }} />
                       </div>
                     </li>
                   );
                 })}
               </ul>
-              <p className="mt-4 text-xs text-slate-500">数据基于最近最多 40 条抓取记录。</p>
+              <p className="mt-5 border-t border-slate-100 pt-3 text-xs text-slate-500">数据基于最近最多 40 条抓取记录。</p>
             </article>
           </div>
-          <article className="mb-4 rounded-2xl border border-slate-200 bg-white p-4">
-            <div className="mb-3 flex items-center justify-between gap-3">
+          <article className="mb-4 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
               <div>
-                <h3 className="font-medium text-slate-900">最近一次抓取</h3>
-                <p className="mt-1 text-sm text-slate-500">最近任务的运行时间、触发方式和结果。</p>
+                <h3 className="font-semibold text-slate-900">最近抓取任务</h3>
+                <p className="mt-1 text-sm text-slate-500">查看最近的执行结果与监测主题。</p>
               </div>
-              {latest && (
-                <span className={`shrink-0 rounded-full px-3 py-1 text-sm ${latest.status === "failed" ? "bg-rose-50 text-rose-700" : latest.status === "running" ? "bg-blue-50 text-blue-700" : "bg-emerald-50 text-emerald-700"}`}>
-                  {JOB_STATUS[latest.status] || latest.status}
-                </span>
-              )}
+              <button type="button" className={`${ghostButtonClass} gap-2`} onClick={() => { setTaskTab("jobs"); setView("tasks"); }}>
+                全部记录 <ArrowRight size={16} aria-hidden="true" />
+              </button>
             </div>
-            <p className="text-sm leading-6 text-slate-600">
-              {!ready ? "正在加载…" : latest ? `${TRIGGER_LABEL[latest.trigger_type] || latest.trigger_type} · ${latest.started_at || ""} · ${latest.message || ""}` : "还没有抓取记录。"}
-            </p>
+            <div className="overflow-x-auto">
+              <table className="min-w-[720px] w-full text-left text-sm">
+                <thead className="bg-slate-50 text-xs text-slate-500">
+                  <tr>
+                    <th className="px-5 py-3 font-medium">触发方式</th>
+                    <th className="px-5 py-3 font-medium">用户</th>
+                    <th className="px-5 py-3 font-medium">监测主题</th>
+                    <th className="px-5 py-3 font-medium">结果</th>
+                    <th className="px-5 py-3 font-medium">时间</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {recentJobs.slice(0, 5).map((job) => (
+                    <tr key={job.id} className="transition-colors hover:bg-slate-50">
+                      <td className="px-5 py-3.5 text-slate-700">{TRIGGER_LABEL[job.trigger_type] || job.trigger_type}</td>
+                      <td className="px-5 py-3.5 font-medium text-slate-800">{job.display_name || job.username || "未分配用户"}</td>
+                      <td className="max-w-64 truncate px-5 py-3.5 text-slate-600" title={job.keywords || "AI"}>{job.keywords || "AI"}</td>
+                      <td className="px-5 py-3.5">
+                        <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${job.status === "failed" ? "bg-rose-50 text-rose-700" : job.status === "running" ? "bg-blue-50 text-blue-700" : "bg-emerald-50 text-emerald-700"}`}>
+                          {JOB_STATUS[job.status] || job.status}
+                        </span>
+                        <span className="ml-2 whitespace-nowrap text-xs text-slate-500">{job.hotspot_count ?? 0} 条热点</span>
+                      </td>
+                      <td className="whitespace-nowrap px-5 py-3.5 text-slate-500">{job.started_at || "—"}</td>
+                    </tr>
+                  ))}
+                  {ready && !recentJobs.length && (
+                    <tr><td colSpan={5} className="px-5 py-9 text-center text-sm text-slate-500">还没有抓取记录。</td></tr>
+                  )}
+                  {!ready && (
+                    <tr><td colSpan={5} className="px-5 py-9 text-center text-sm text-slate-500">正在加载抓取记录…</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </article>
-          <article className="rounded-2xl border border-slate-200 bg-white p-4">
-            <div className="mb-3 flex items-center justify-between gap-3">
+          <article className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
               <div>
-                <h3 className="font-medium text-slate-900">用户监测主题</h3>
+                <h3 className="font-semibold text-slate-900">用户监测主题</h3>
                 <p className="mt-1 text-sm text-slate-500">各用户已保存的热点发现分类。</p>
               </div>
-              <span className="whitespace-nowrap text-sm text-slate-500">{(data.users || []).length} 位用户</span>
+              <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">{(data.users || []).length} 位用户</span>
             </div>
-            <div className="overflow-x-auto rounded-xl border border-slate-100">
+            <div className="overflow-x-auto">
               <table className="min-w-[720px] w-full text-left text-sm">
-                <thead className="bg-slate-50 text-slate-500">
+                <thead className="bg-slate-50 text-xs text-slate-500">
                   <tr>
-                    <th className="px-3 py-3 font-medium">用户</th>
-                    <th className="px-3 py-3 font-medium">账号状态</th>
-                    <th className="px-3 py-3 font-medium">角色</th>
-                    <th className="px-3 py-3 font-medium">主题数</th>
-                    <th className="px-3 py-3 font-medium">监测主题</th>
+                    <th className="px-5 py-3 font-medium">用户</th>
+                    <th className="px-5 py-3 font-medium">账号状态</th>
+                    <th className="px-5 py-3 font-medium">角色</th>
+                    <th className="px-5 py-3 font-medium">主题数</th>
+                    <th className="px-5 py-3 font-medium">监测主题</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {(data.users || []).map((item) => {
                     const topics = parseList(item.schedule_keywords);
                     return (
-                      <tr key={item.id} className="align-top">
-                        <td className="px-3 py-3">
+                      <tr key={item.id} className="align-top transition-colors hover:bg-slate-50">
+                        <td className="px-5 py-3.5">
                           <p className="font-medium text-slate-800">{item.display_name || item.username}</p>
                           <p className="mt-0.5 text-xs text-slate-500">{item.username}</p>
                         </td>
-                        <td className="px-3 py-3">
+                        <td className="px-5 py-3.5">
                           <span className={`rounded-full px-2.5 py-1 text-xs ${item.status === "active" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
                             {USER_STATUS[item.status] || item.status}
                           </span>
                         </td>
-                        <td className="px-3 py-3 text-slate-600">{ROLE_LABEL[item.role] || item.role}</td>
-                        <td className="px-3 py-3 text-slate-600">{topics.length}</td>
-                        <td className="px-3 py-3">
+                        <td className="px-5 py-3.5 text-slate-600">{ROLE_LABEL[item.role] || item.role}</td>
+                        <td className="px-5 py-3.5 text-slate-600">{topics.length}</td>
+                        <td className="px-5 py-3.5">
                           {topics.length ? (
-                            <div className="flex max-w-2xl flex-wrap gap-1.5">
+                            <div className="flex max-w-3xl flex-wrap gap-1.5">
                               {topics.map((topic) => (
                                 <span key={`${item.id}-${topic}`} className="whitespace-nowrap rounded-full bg-blue-50 px-2.5 py-1 text-xs text-blue-800">{topic}</span>
                               ))}
@@ -514,10 +642,10 @@ export default function AdminApp() {
                     );
                   })}
                   {ready && !(data.users || []).length && (
-                    <tr><td colSpan={5} className="px-3 py-8 text-center text-slate-500">还没有用户。</td></tr>
+                    <tr><td colSpan={5} className="px-5 py-9 text-center text-sm text-slate-500">还没有用户。</td></tr>
                   )}
                   {!ready && (
-                    <tr><td colSpan={5} className="px-3 py-8 text-center text-slate-500">正在加载用户数据…</td></tr>
+                    <tr><td colSpan={5} className="px-5 py-9 text-center text-sm text-slate-500">正在加载用户数据…</td></tr>
                   )}
                 </tbody>
               </table>
